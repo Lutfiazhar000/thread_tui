@@ -9,12 +9,16 @@ def test_redacts_sensitive_assignments_and_bearer_tokens() -> None:
         level=logging.INFO,
         pathname=__file__,
         lineno=1,
-        msg="access_token=secret client_secret:private Authorization: Bearer abc.def_123",
+        msg=(
+            "access_token=secret client_secret:private "
+            "Authorization: Bearer abc.def_123 Authorization: Basic credentials"
+        ),
         args=(),
         exc_info=None,
     )
 
     assert SecretRedactionFilter().filter(record)
     assert record.getMessage() == (
-        "access_token=[REDACTED] client_secret:[REDACTED] Authorization: Bearer [REDACTED]"
+        "access_token=[REDACTED] client_secret:[REDACTED] "
+        "Authorization: Bearer [REDACTED] Authorization: Basic [REDACTED]"
     )

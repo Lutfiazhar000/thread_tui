@@ -8,14 +8,14 @@ _SECRET_ASSIGNMENT = re.compile(
     r"(?i)\b(access_token|refresh_token|client_secret|authorization_code|password)"
     r"(\s*[=:]\s*)([^&\s,;]+)"
 )
-_BEARER_TOKEN = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*")
+_AUTHORIZATION_CREDENTIAL = re.compile(r"(?i)\b(Bearer|Basic)\s+\S+")
 
 
 class SecretRedactionFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         message = record.getMessage()
         message = _SECRET_ASSIGNMENT.sub(r"\1\2[REDACTED]", message)
-        message = _BEARER_TOKEN.sub("Bearer [REDACTED]", message)
+        message = _AUTHORIZATION_CREDENTIAL.sub(r"\1 [REDACTED]", message)
         record.msg = message
         record.args = ()
         return True

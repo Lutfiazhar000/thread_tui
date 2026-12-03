@@ -71,7 +71,7 @@ def _read_config(config_path: Path) -> dict[str, object]:
             values = tomllib.load(config_file)
     except FileNotFoundError:
         return {}
-    except tomllib.TOMLDecodeError as exc:
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
         raise SettingsError(f"Invalid TOML in {config_path}: {exc}") from exc
 
     if not isinstance(values, dict):

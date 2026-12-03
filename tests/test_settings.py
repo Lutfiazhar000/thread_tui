@@ -44,6 +44,14 @@ def test_rejects_invalid_toml_settings(
         load_settings(config_path, environ={})
 
 
+def test_rejects_non_utf8_toml(tmp_path: Path) -> None:
+    config_path = tmp_path / "config.toml"
+    config_path.write_bytes(b"\xff")
+
+    with pytest.raises(SettingsError, match="Invalid TOML"):
+        load_settings(config_path, environ={})
+
+
 def test_rejects_invalid_environment_override() -> None:
     with pytest.raises(SettingsError, match="THREAD_TUI_PAGE_SIZE must be an integer"):
         load_settings(environ={"THREAD_TUI_PAGE_SIZE": "many"})
