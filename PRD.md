@@ -1,6 +1,8 @@
 # Product Requirements Document: thread_tui
 
 **Status:** Draft  
+**Last updated:** December 3, 2026
+
 **Product:** `thread_tui`  
 **Platforms:** Windows and Linux  
 **Product type:** Terminal user interface (TUI) client for Threads
