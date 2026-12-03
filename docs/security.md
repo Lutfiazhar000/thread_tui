@@ -17,6 +17,18 @@ Meta's long-lived-token exchange requires the app secret and is documented as se
 
 Authorization tokens are serialized only into the OS keyring. Supported backends are Windows Credential Locker and Linux Secret Service/KWallet. The app fails closed if the selected keyring is unsupported or unavailable; it never silently writes tokens to disk in plaintext.
 
+The active account ID is stored separately in `account.json` under the platform configuration directory. It is not a secret and contains no token. `THREAD_TUI_USER_ID` can override it.
+
+Short-lived tokens expire after about one hour. Long-lived token exchange is not implemented because Meta documents it as a server-side operation that requires the app secret.
+
 ## OAuth callback
 
-Each authorization attempt uses a cryptographically random, in-memory state value with a ten-minute lifetime. The callback must match the configured redirect URI, include the matching state exactly once, and contain a single authorization code. State is consumed after successful validation. Callback codes and token endpoint response bodies are not logged.
+`thread-tui login` builds the authorization URL, opens it in the browser, and reads the callback URL with hidden terminal input. Each authorization attempt uses a cryptographically random, in-memory state value with a ten-minute lifetime. The callback must match the configured redirect URI, include the matching state exactly once, and contain a single authorization code. State is consumed after successful validation. Callback codes and token endpoint response bodies are not logged or echoed.
+
+## Read-only rendering
+
+Post text, usernames, topic tags, permalinks, and error text are treated as untrusted. Terminal control characters and bidirectional overrides are stripped, and remote text is rendered as Rich `Text` objects rather than markup strings. Media files are not downloaded in list or detail views.
+
+## Cache
+
+Read caches are bounded by TTL, entry count, and approximate byte size. Cached data never includes credentials. Stale entries may be shown only when a read fails with a network, rate-limit, or server error, and the status line labels them as stale.

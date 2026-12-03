@@ -55,3 +55,32 @@ def test_rejects_non_utf8_toml(tmp_path: Path) -> None:
 def test_rejects_invalid_environment_override() -> None:
     with pytest.raises(SettingsError, match="THREAD_TUI_PAGE_SIZE must be an integer"):
         load_settings(environ={"THREAD_TUI_PAGE_SIZE": "many"})
+
+
+def test_loads_api_base_url_from_config_and_environment(tmp_path: Path) -> None:
+    config_path = tmp_path / "config.toml"
+    config_path.write_text('api_base_url = "https://graph.threads.com/v1.0/"\n', encoding="utf-8")
+
+    settings = load_settings(config_path, environ={})
+    assert settings.api_base_url == "https://graph.threads.com/v1.0"
+
+    overridden = load_settings(
+        config_path,
+        environ={"THREAD_TUI_API_BASE_URL": "https://proxy.example.test/threads/"},
+    )
+    assert overridden.api_base_url == "https://proxy.example.test/threads"
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ("http://graph.threads.com/v1.0", "HTTPS URL"),
+        ("https://user:pass@graph.threads.com/v1.0", "without credentials"),
+        ("https://graph.threads.com/v1.0?x=1", "without credentials"),
+        ("https://graph.threads.com/v1.0#fragment", "without credentials"),
+        ("", "non-empty HTTPS URL"),
+    ],
+)
+def test_rejects_invalid_api_base_url(value: str, message: str) -> None:
+    with pytest.raises(SettingsError, match=message):
+        load_settings(environ={"THREAD_TUI_API_BASE_URL": value})

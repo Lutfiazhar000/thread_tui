@@ -9,11 +9,22 @@ from thread_tui.api.base import (
 from thread_tui.api.errors import CapabilityNotSupported
 
 
-def test_verified_profile_and_posts_are_not_claimed_as_implemented() -> None:
-    assert set(VERIFIED_READ_CAPABILITIES) == {"current_profile", "own_posts"}
+def test_verified_read_capabilities_are_implemented() -> None:
+    assert set(VERIFIED_READ_CAPABILITIES) == {
+        "current_profile",
+        "own_posts",
+        "post_detail",
+        "post_replies",
+    }
     for capability in VERIFIED_READ_CAPABILITIES:
-        with pytest.raises(CapabilityNotSupported):
-            require_capability(VERIFIED_READ_CAPABILITIES, capability)
+        assert require_capability(VERIFIED_READ_CAPABILITIES, capability).name == capability
+
+
+def test_replies_capability_declares_read_replies_scope() -> None:
+    assert VERIFIED_READ_CAPABILITIES["post_replies"].required_scopes == (
+        "threads_basic",
+        "threads_read_replies",
+    )
 
 
 def test_only_implemented_capabilities_pass_gate() -> None:

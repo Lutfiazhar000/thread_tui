@@ -1,14 +1,16 @@
 # thread_tui
 
-A keyboard-first Threads terminal client for Windows and Linux. The project foundation and **Phase 2: API contract and authentication** are implemented. The app has an OAuth foundation and securely stores credentials, but does not yet provide a Threads content feed or other content operations.
+A keyboard-first Threads terminal client for Windows and Linux. The project foundation, **Phase 2: API contract and authentication**, and **Phase 3: read-only experience** are implemented.
 
-The project will use Meta's officially supported Threads API only. Features will be added after their endpoints, permissions, and behavior have been verified against current official documentation.
-See the [API capability matrix](docs/api-capability-matrix.md) for verified endpoints and current implementation status, and [security notes](docs/security.md) before configuring OAuth.
+The current release can authorize an account, show the authenticated profile, list the account's own posts with pagination, open a post, and read its top-level replies. It does not publish, reply, delete, search, or download media yet. Every feature will be added only after its endpoint, permissions, and behavior are verified against Meta's official documentation.
+
+See the [API capability matrix](docs/api-capability-matrix.md) for verified endpoints and current implementation status, the [architecture notes](docs/architecture.md) for the layer boundaries, and [security notes](docs/security.md) before configuring OAuth.
 
 ## Requirements
 
 - Python 3.11 or newer
 - Windows 10/11 or Linux
+- A Meta developer app with the Threads use case and a registered redirect URI
 
 Python 3.13.15 is the currently verified development interpreter.
 
@@ -33,6 +35,32 @@ python -m pip install -r requirements.lock
 python -m pip install --no-deps --no-build-isolation -e .
 ```
 
+## Authorize an account
+
+Set the local OAuth configuration:
+
+```shell
+THREAD_TUI_CLIENT_ID=<numeric app ID>
+THREAD_TUI_CLIENT_SECRET=<app secret>
+THREAD_TUI_REDIRECT_URI=https://example.com/oauth/callback
+```
+
+Then run:
+
+```shell
+thread-tui login
+```
+
+The command prints an authorization URL, opens it in the default browser when possible, and asks you to paste the complete callback URL. Input is hidden. Only the requested permissions are shown and requested: `threads_basic` by default. Add `threads_read_replies` to read replies:
+
+```shell
+THREAD_TUI_SCOPES=threads_basic,threads_read_replies
+```
+
+The access token is stored in the OS credential store. The non-secret active user ID is stored in the platform configuration directory (`account.json`). Set `THREAD_TUI_USER_ID` to select a stored account explicitly.
+
+Meta's short-lived token exchange returns a token valid for about one hour. The documented long-lived exchange requires the app secret and is described by Meta as a server-side operation, so this desktop client does not implement it. Run `thread-tui login` again when the token expires.
+
 ## Run
 
 ```shell
@@ -45,7 +73,22 @@ Or, without installing the command entry point:
 python -m thread_tui
 ```
 
-Press `?` to open help and `q` to quit. The current shell makes no network requests and does not claim that Threads features are available.
+Without a saved account, the app explains that `thread-tui login` is required and makes no network requests.
+
+### Keyboard shortcuts
+
+| Key | Action |
+|---|---|
+| `j` / `k` or arrows | Move selection |
+| `Enter` | Open the selected post or reply |
+| `Esc` | Back / close help |
+| `r` | Refresh the current view |
+| `n` | Load the next page of posts or replies |
+| `p` | Open your profile |
+| `h` | Return to My Threads |
+| `?` | Open keyboard help |
+| `q` | Quit from the main view |
+| `Tab` | Move focus between the navigation and content |
 
 ## Configuration
 
@@ -54,26 +97,38 @@ The app loads optional TOML settings from the platform's user configuration dire
 - Windows: `%APPDATA%\thread_tui\config.toml`
 - Linux: `$XDG_CONFIG_HOME/thread_tui/config.toml` (defaults to `~/.config/thread_tui/config.toml`)
 
-An alternate file can be selected with `--config PATH` or `THREAD_TUI_CONFIG`. Environment overrides are available for non-secret settings:
+An alternate file can be selected with `--config PATH` or `THREAD_TUI_CONFIG`. Example:
 
 ```toml
 page_size = 20
 cache_ttl_seconds = 300
+api_base_url = "https://graph.threads.com/v1.0"
 ```
 
 Supported environment variables:
 
 - `THREAD_TUI_PAGE_SIZE` — integer from 1 to 100
-- `THREAD_TUI_CACHE_TTL_SECONDS` — integer from 0 to 86400; zero disables caching
+- `THREAD_TUI_CACHE_TTL_SECONDS` — integer from 0 to 86400; zero disables read caching
+- `THREAD_TUI_API_BASE_URL` — HTTPS API base URL without credentials, query, or fragment
+- `THREAD_TUI_USER_ID` — select a stored account instead of the active-account file
 
-Secrets do not belong in this configuration file. OAuth setup for local development uses these environment variables:
+OAuth environment variables:
 
 - `THREAD_TUI_CLIENT_ID` — Threads app ID.
 - `THREAD_TUI_CLIENT_SECRET` — developer-owned app secret for the short-lived authorization-code exchange. Never commit or bundle it.
 - `THREAD_TUI_REDIRECT_URI` — exact redirect URI registered with Meta.
 - `THREAD_TUI_SCOPES` — optional comma-separated scopes; defaults to `threads_basic`.
 
-The OAuth foundation can construct authorization URLs, validate callback state, exchange the authorization code, and persist the token in a supported OS credential store. It is not wired into the TUI yet. Long-lived token exchange is not implemented because Meta documents it as a server-side operation. See [security notes](docs/security.md) for supported credential stores and setup limits.
+Secrets do not belong in the TOML file. See [security notes](docs/security.md) for supported credential stores and setup limits.
+
+## Read-only behavior
+
+- Posts and replies use API-provided cursors; the client never invents cursors.
+- Lists request only documented fields and never download media files.
+- Reads are cached with a TTL, entry limit, and approximate byte limit. Cached and stale data are labelled in the status line.
+- Network, authentication, permission, rate-limit, malformed-response, and server errors are shown as distinct states.
+- Replies are requested through the documented top-level replies endpoint. A missing `threads_read_replies` permission is reported explicitly.
+- Remote post text, usernames, topics, and URLs are sanitized before rendering to prevent terminal control-sequence injection.
 
 ## Checks
 
@@ -86,7 +141,9 @@ python -m mypy
 
 ## Current limitations
 
-- No connected login flow in the TUI and no content API client, feed, publishing, or profile features yet.
-- The authentication foundation is tested with mocked requests; real Meta app credentials and callback configuration are required for an actual OAuth flow.
-- Verified API operations remain unavailable until their implementations are completed in later PRD phases.
-- Cross-platform CI is configured for Windows and Linux; local development so far has been verified on Windows with Python 3.13.15.
+- Read-only: composing, replying, deleting, reposting, searching, media publishing, insights, and moderation are not implemented.
+- The app reads only the authenticated app-scoped user's profile, posts, and the replies visible through the documented replies endpoint.
+- The short-lived token expires after about one hour and must be renewed with `thread-tui login`; long-lived token exchange is not implemented.
+- Media previews, notifications, direct messages, likes, bookmarks, and follow actions are not promised by the API contract and are not implemented.
+- Automated tests use mocked HTTP responses and never require a real token or publish real content.
+- Cross-platform CI is configured for Windows and Linux. Local development so far has been verified on Windows with Python 3.13.15.

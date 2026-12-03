@@ -1,52 +1,19 @@
+from __future__ import annotations
+
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Container, Horizontal, Vertical
-from textual.screen import ModalScreen
-from textual.widgets import Button, Footer, Header, Static
+from textual.containers import Horizontal, Vertical
+from textual.widgets import Footer, Header, Label, ListItem, ListView, Static
 
+from thread_tui.api.errors import ThreadsApiError
+from thread_tui.api.models import ThreadsPost
 from thread_tui.config.settings import Settings
-
-
-class HelpScreen(ModalScreen[None]):
-    BINDINGS = [
-        Binding("escape", "close", "Close"),
-        Binding("q", "close", "Close"),
-    ]
-
-    CSS = """
-    #help-dialog {
-        width: 60;
-        max-width: 90%;
-        height: auto;
-        max-height: 90%;
-        padding: 1 2;
-        border: round $primary;
-        background: $surface;
-    }
-
-    #help-title {
-        text-style: bold;
-        margin-bottom: 1;
-    }
-
-    #close-help {
-        margin-top: 1;
-        width: 100%;
-    }
-    """
-
-    def compose(self) -> ComposeResult:
-        with Container(id="help-dialog"):
-            yield Static("Keyboard help", id="help-title")
-            yield Static("?: Open this help\nEscape: Close help\nq: Quit the application")
-            yield Button("Close", id="close-help", variant="primary")
-
-    def action_close(self) -> None:
-        self.dismiss()
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "close-help":
-            self.dismiss()
+from thread_tui.services.timeline import ReadService
+from thread_tui.tui.formatting import describe_error, source_label
+from thread_tui.tui.screens.help import HelpScreen
+from thread_tui.tui.screens.post_detail import PostDetailScreen
+from thread_tui.tui.screens.profile import ProfileScreen
+from thread_tui.tui.widgets import NavigationListView, PostListItem, PostListView
 
 
 class ThreadTuiApp(App[None]):
@@ -54,7 +21,12 @@ class ThreadTuiApp(App[None]):
     SUB_TITLE = "Threads terminal client"
     BINDINGS = [
         Binding("?", "show_help", "Help"),
-        Binding("q", "quit", "Quit"),
+        Binding("q", "request_quit", "Quit"),
+        Binding("escape", "go_back", "Back", show=False),
+        Binding("p", "show_profile", "Profile"),
+        Binding("h", "show_home", "Home"),
+        Binding("r", "refresh_home", "Refresh"),
+        Binding("n", "load_more", "More", show=False),
     ]
 
     CSS = """
@@ -63,11 +35,27 @@ class ThreadTuiApp(App[None]):
     }
 
     #navigation {
-        width: 25%;
-        min-width: 8;
-        max-width: 24;
+        width: 24;
+        min-width: 12;
+        max-width: 26;
         padding: 1;
         border-right: solid $primary;
+    }
+
+    #brand {
+        text-style: bold;
+        margin-bottom: 1;
+    }
+
+    #navigation-items {
+        height: auto;
+        max-height: 6;
+        background: $surface;
+    }
+
+    #account-note {
+        margin-top: 1;
+        color: $text-muted;
     }
 
     #content {
@@ -80,50 +68,206 @@ class ThreadTuiApp(App[None]):
         margin-bottom: 1;
     }
 
-    #connection-status {
-        margin-top: 1;
-        padding: 1;
-        border: round $warning;
+    #status-line {
+        color: $text-muted;
+        margin-bottom: 1;
     }
 
-    #phase-note {
-        margin-top: 1;
+    #posts-state {
+        height: auto;
+        margin-bottom: 1;
+        color: $text-muted;
     }
 
+    #post-list {
+        height: 1fr;
+        border: round $primary;
+        padding: 0 1;
+    }
     """
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        service: ReadService | None = None,
+        connection_note: str | None = None,
+    ) -> None:
         super().__init__()
         self.settings = settings
+        self.service = service
+        self.connection_note = connection_note
+        self._posts: list[ThreadsPost] = []
+        self._post_ids: set[str] = set()
+        self._next_cursor: str | None = None
+        self._loading = False
 
     def compose(self) -> ComposeResult:
         yield Header()
         with Horizontal(id="main-layout"):
             with Vertical(id="navigation"):
-                yield Static("Navigation", classes="section-heading")
-                yield Static("Home\nProfile (planned)\nPosts (planned)", id="navigation-items")
+                yield Static("thread_tui", id="brand")
+                yield NavigationListView(
+                    ListItem(Label("My Threads"), id="nav-home"),
+                    ListItem(Label("Profile"), id="nav-profile"),
+                    id="navigation-items",
+                )
+                yield Static("", id="account-note")
             with Vertical(id="content"):
-                yield Static("Welcome to thread_tui", classes="section-heading")
-                yield Static(
-                    "The terminal shell is ready. Authentication and Threads API features "
-                    "are not part of this foundation phase.",
-                    id="welcome-message",
-                )
-                yield Static(
-                    f"Page size: {self.settings.page_size} | "
-                    f"Cache TTL: {self.settings.cache_ttl_seconds}s",
-                    id="settings-summary",
-                )
-                yield Static(
-                    "Disconnected — no network requests are made.",
-                    id="connection-status",
-                )
-                yield Static(
-                    "Press ? for keyboard help. API capabilities will be added only after "
-                    "verification against Meta's official documentation.",
-                    id="phase-note",
-                )
+                yield Static("My Threads", id="view-title", classes="section-heading")
+                yield Static("", id="status-line")
+                yield Static("", id="posts-state")
+                yield PostListView(id="post-list")
         yield Footer()
+
+    def on_mount(self) -> None:
+        self.query_one("#navigation-items", NavigationListView).focus()
+        if self.service is None:
+            self.query_one("#account-note", Static).update("Not authenticated")
+            self.query_one("#posts-state", Static).update(self._unauthenticated_message())
+            self.query_one("#status-line", Static).update(
+                "Read-only phase: no network requests are made without an account."
+            )
+            self.query_one("#post-list", PostListView).display = False
+            return
+
+        self.query_one("#account-note", Static).update("Connected")
+        self._load_posts(reset=True, refresh=False)
+
+    def _unauthenticated_message(self) -> str:
+        lines = ["Not authenticated.", "Run `thread-tui login`, then start the app again."]
+        if self.connection_note:
+            lines.append(self.connection_note)
+        return "\n".join(lines)
+
+    def _load_posts(self, *, reset: bool, refresh: bool) -> None:
+        if self.service is None:
+            return
+        self.run_worker(
+            self._fetch_posts(reset=reset, refresh=refresh),
+            exclusive=True,
+            group="posts",
+        )
+
+    async def _fetch_posts(self, *, reset: bool, refresh: bool) -> None:
+        service = self.service
+        if service is None:
+            return
+        self._loading = True
+        status = self.query_one("#status-line", Static)
+        state = self.query_one("#posts-state", Static)
+        post_list = self.query_one("#post-list", PostListView)
+        status.update("Loading posts…" if reset else "Loading more posts…")
+
+        try:
+            result = await service.get_posts(
+                cursor=None if reset else self._next_cursor,
+                refresh=refresh,
+            )
+        except ThreadsApiError as exc:
+            self._show_posts_error(describe_error(exc), reset=reset)
+            return
+        except Exception as exc:  # pragma: no cover - defensive UI boundary
+            self.log.error("Unexpected posts error: %s", type(exc).__name__)
+            self._show_posts_error(describe_error(exc), reset=reset)
+            return
+        finally:
+            self._loading = False
+
+        page = result.value
+        if reset:
+            await post_list.clear()
+            self._posts = []
+            self._post_ids.clear()
+        new_posts = [post for post in page.items if post.post_id not in self._post_ids]
+        self._post_ids.update(post.post_id for post in new_posts)
+        self._posts.extend(new_posts)
+        if new_posts:
+            await post_list.extend(PostListItem(post) for post in new_posts)
+            if post_list.index is None:
+                post_list.index = 0
+        self._next_cursor = page.next_cursor
+
+        if not self._posts:
+            post_list.display = False
+            state.update("No posts returned by the API.")
+            status.update(f"0 posts • {source_label(result)}")
+        else:
+            post_list.display = True
+            state.update("")
+            suffix = " • n for more" if self._next_cursor else ""
+            noun = "post" if len(self._posts) == 1 else "posts"
+            status.update(f"{len(self._posts)} {noun} • {source_label(result)}{suffix}")
+            if reset:
+                post_list.focus()
+
+    def _show_posts_error(self, message: str, *, reset: bool) -> None:
+        status = self.query_one("#status-line", Static)
+        state = self.query_one("#posts-state", Static)
+        post_list = self.query_one("#post-list", PostListView)
+        if reset and not self._posts:
+            post_list.display = False
+            state.update(f"Could not load posts.\n{message}")
+            status.update("Posts unavailable")
+            return
+        status.update(f"Could not refresh posts — {message}")
+
+    def action_refresh_home(self) -> None:
+        if self.service is None:
+            self.query_one("#status-line", Static).update(
+                "Not authenticated. Run `thread-tui login` first."
+            )
+            return
+        self._load_posts(reset=True, refresh=True)
+
+    def action_load_more(self) -> None:
+        if self.service is None or self._loading:
+            return
+        if self._next_cursor is None:
+            self.query_one("#status-line", Static).update("No more posts to load.")
+            return
+        self._load_posts(reset=False, refresh=False)
+
+    def action_show_profile(self) -> None:
+        if self.service is None:
+            self.query_one("#status-line", Static).update(
+                "Profile needs authentication. Run `thread-tui login` first."
+            )
+            return
+        if isinstance(self.screen, ProfileScreen):
+            return
+        self.push_screen(ProfileScreen(self.service))
+
+    async def action_show_home(self) -> None:
+        while len(self.screen_stack) > 1:
+            await self.pop_screen()
+        if self.service is not None:
+            self.query_one("#post-list", PostListView).focus()
+
+    async def action_go_back(self) -> None:
+        if len(self.screen_stack) > 1:
+            await self.pop_screen()
+
+    async def action_request_quit(self) -> None:
+        if len(self.screen_stack) == 1:
+            self.exit()
 
     def action_show_help(self) -> None:
         self.push_screen(HelpScreen())
+
+    def on_list_view_selected(self, event: ListView.Selected) -> None:
+        if event.list_view.id == "navigation-items":
+            if event.item.id == "nav-profile":
+                self.action_show_profile()
+            elif event.item.id == "nav-home" and self.service is not None:
+                self.query_one("#post-list", PostListView).focus()
+            return
+        if event.list_view.id == "post-list" and isinstance(event.item, PostListItem):
+            if self.service is not None:
+                self.push_screen(PostDetailScreen(self.service, event.item.post))
+
+    async def on_unmount(self) -> None:
+        if self.service is not None:
+            try:
+                await self.service.aclose()
+            except Exception:  # pragma: no cover - shutdown should not fail
+                pass

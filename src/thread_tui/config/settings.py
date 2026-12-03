@@ -3,11 +3,13 @@ import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from platformdirs import user_config_path
 
 DEFAULT_PAGE_SIZE = 20
 DEFAULT_CACHE_TTL_SECONDS = 300
+DEFAULT_API_BASE_URL = "https://graph.threads.com/v1.0"
 MAX_PAGE_SIZE = 100
 MAX_CACHE_TTL_SECONDS = 86400
 
@@ -20,6 +22,7 @@ class SettingsError(ValueError):
 class Settings:
     page_size: int = DEFAULT_PAGE_SIZE
     cache_ttl_seconds: int = DEFAULT_CACHE_TTL_SECONDS
+    api_base_url: str = DEFAULT_API_BASE_URL
 
 
 def load_settings(
@@ -50,9 +53,11 @@ def load_settings(
         minimum=0,
         maximum=MAX_CACHE_TTL_SECONDS,
     )
+    api_base_url = _api_base_url_setting(values, environment)
     return Settings(
         page_size=page_size,
         cache_ttl_seconds=cache_ttl_seconds,
+        api_base_url=api_base_url,
     )
 
 
@@ -80,7 +85,7 @@ def _read_config(config_path: Path) -> dict[str, object]:
 
 
 def _reject_unknown_keys(values: dict[str, object], config_path: Path) -> None:
-    unknown_keys = values.keys() - {"page_size", "cache_ttl_seconds"}
+    unknown_keys = values.keys() - {"page_size", "cache_ttl_seconds", "api_base_url"}
     if unknown_keys:
         names = ", ".join(sorted(unknown_keys))
         raise SettingsError(f"Unknown setting(s) in {config_path}: {names}.")
@@ -111,3 +116,36 @@ def _setting_value(
     if not minimum <= parsed_value <= maximum:
         raise SettingsError(f"{name} must be between {minimum} and {maximum}.")
     return parsed_value
+
+
+def _api_base_url_setting(
+    values: dict[str, object],
+    environ: Mapping[str, str],
+) -> str:
+    environment_name = "THREAD_TUI_API_BASE_URL"
+    if environment_name in environ:
+        raw_value: object = environ[environment_name]
+    else:
+        raw_value = values.get("api_base_url", DEFAULT_API_BASE_URL)
+    if not isinstance(raw_value, str) or not raw_value.strip():
+        raise SettingsError("api_base_url must be a non-empty HTTPS URL.")
+    return _validated_api_base_url(raw_value)
+
+
+def _validated_api_base_url(value: str) -> str:
+    try:
+        parsed = urlsplit(value.strip())
+    except ValueError as exc:
+        raise SettingsError("api_base_url must be a valid HTTPS URL.") from exc
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise SettingsError(
+            "api_base_url must be an HTTPS URL without credentials, query, or fragment."
+        )
+    return value.strip().rstrip("/")

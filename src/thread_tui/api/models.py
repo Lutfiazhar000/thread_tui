@@ -8,7 +8,7 @@ ItemT = TypeVar("ItemT")
 @dataclass(frozen=True, slots=True)
 class ThreadsProfile:
     user_id: str
-    username: str
+    username: str | None = None
     name: str | None = None
     biography: str | None = None
     profile_picture_url: str | None = None
@@ -23,6 +23,14 @@ class ThreadsPost:
     timestamp: datetime | None
     permalink: str | None = None
     media_type: str | None = None
+    topic_tag: str | None = None
+    media_url: str | None = None
+    thumbnail_url: str | None = None
+    has_replies: bool | None = None
+    is_reply: bool | None = None
+    replied_to_id: str | None = None
+    root_post_id: str | None = None
+    is_verified: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
