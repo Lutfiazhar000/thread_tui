@@ -39,7 +39,5 @@ def setup_logging() -> None:
         encoding="utf-8",
     )
     handler.addFilter(SecretRedactionFilter())
-    handler.setFormatter(
-        logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
-    )
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     logger.addHandler(handler)

@@ -16,6 +16,5 @@ def test_redacts_sensitive_assignments_and_bearer_tokens() -> None:
 
     assert SecretRedactionFilter().filter(record)
     assert record.getMessage() == (
-        "access_token=[REDACTED] client_secret:[REDACTED] "
-        "Authorization: Bearer [REDACTED]"
+        "access_token=[REDACTED] client_secret:[REDACTED] Authorization: Bearer [REDACTED]"
     )

@@ -99,14 +99,15 @@ def _setting_value(
     if environment_name in environ:
         raw_value: object = environ[environment_name]
         try:
-            value = int(str(raw_value))
+            parsed_value = int(str(raw_value))
         except ValueError as exc:
             raise SettingsError(f"{environment_name} must be an integer.") from exc
     else:
-        value = values.get(name, default)
-        if isinstance(value, bool) or not isinstance(value, int):
+        config_value = values.get(name, default)
+        if isinstance(config_value, bool) or not isinstance(config_value, int):
             raise SettingsError(f"{name} must be an integer.")
+        parsed_value = config_value
 
-    if not minimum <= value <= maximum:
+    if not minimum <= parsed_value <= maximum:
         raise SettingsError(f"{name} must be between {minimum} and {maximum}.")
-    return value
+    return parsed_value

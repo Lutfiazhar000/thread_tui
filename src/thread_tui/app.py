@@ -63,8 +63,9 @@ class ThreadTuiApp(App[None]):
     }
 
     #navigation {
-        width: 24;
-        min-width: 16;
+        width: 25%;
+        min-width: 8;
+        max-width: 24;
         padding: 1;
         border-right: solid $primary;
     }
@@ -89,16 +90,6 @@ class ThreadTuiApp(App[None]):
         margin-top: 1;
     }
 
-    @media (max-width: 60) {
-        #navigation {
-            width: 16;
-            min-width: 12;
-        }
-
-        #content {
-            padding: 1;
-        }
-    }
     """
 
     def __init__(self, settings: Settings) -> None:
