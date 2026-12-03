@@ -6,13 +6,14 @@ import re
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
-from typing import Final
+from typing import Final, Literal
 from urllib.parse import urlsplit
 
 import httpx
 
 from thread_tui.api.base import (
     CREATE_REPLY_CAPABILITY,
+    DELETE_POST_CAPABILITY,
     OWN_POSTS_CAPABILITY,
     POST_DETAIL_CAPABILITY,
     PROFILE_CAPABILITY,
@@ -25,12 +26,14 @@ from thread_tui.api.errors import (
     AmbiguousWriteOutcomeError,
     AuthenticationError,
     NetworkError,
+    NotFoundError,
     PermissionDeniedError,
     RateLimitedError,
     ServerError,
     ValidationError,
 )
 from thread_tui.api.models import (
+    DeleteReceipt,
     Page,
     PublishReceipt,
     RepostReceipt,
@@ -134,6 +137,7 @@ class OfficialThreadsApi:
             TEXT_PUBLISH_CAPABILITY.name: TEXT_PUBLISH_CAPABILITY,
             CREATE_REPLY_CAPABILITY.name: CREATE_REPLY_CAPABILITY,
             REPOST_CAPABILITY.name: REPOST_CAPABILITY,
+            DELETE_POST_CAPABILITY.name: DELETE_POST_CAPABILITY,
         }
 
     async def aclose(self) -> None:
@@ -230,7 +234,8 @@ class OfficialThreadsApi:
         validated_id = validate_media_id(post_id)
         required_scopes = REPOST_CAPABILITY.required_scopes
         self._require_requested_scopes(required_scopes)
-        payload = await self._post_json(
+        payload = await self._write_json(
+            "POST",
             f"{validated_id}/repost",
             {},
             required_scopes=required_scopes,
@@ -247,6 +252,48 @@ class OfficialThreadsApi:
             ) from exc
         return RepostReceipt(repost_id=repost_id)
 
+    async def delete_post(self, post_id: str) -> DeleteReceipt:
+        validated_id = validate_media_id(post_id)
+        required_scopes = DELETE_POST_CAPABILITY.required_scopes
+        self._require_requested_scopes(required_scopes)
+        payload = await self._write_json(
+            "DELETE",
+            validated_id,
+            {},
+            required_scopes=required_scopes,
+            ambiguous_action="deleted the post",
+            ambiguous_recovery="Refresh My Threads before considering another delete.",
+        )
+        if not isinstance(payload, dict):
+            raise _ambiguous_write_error(
+                "deleted the post",
+                "returned an invalid response",
+                "Refresh My Threads before considering another delete.",
+            )
+        if payload.get("success") is False:
+            raise ValidationError("Threads did not delete the requested post.")
+        if payload.get("success") is not True:
+            raise _ambiguous_write_error(
+                "deleted the post",
+                "did not confirm success",
+                "Refresh My Threads before considering another delete.",
+            )
+        try:
+            deleted_id = _required_numeric_response_id(payload, "deleted_id")
+        except ValidationError as exc:
+            raise _ambiguous_write_error(
+                "deleted the post",
+                "did not confirm its ID",
+                "Refresh My Threads before considering another delete.",
+            ) from exc
+        if deleted_id != validated_id:
+            raise _ambiguous_write_error(
+                "deleted the post",
+                "returned a different post ID",
+                "Refresh My Threads before considering another delete.",
+            )
+        return DeleteReceipt(deleted_id=deleted_id)
+
     async def _create_text_container(self, text: str, scopes: tuple[str, ...]) -> str:
         return await self._post_form(
             "me/threads",
@@ -260,7 +307,8 @@ class OfficialThreadsApi:
         required_scopes: tuple[str, ...],
     ) -> PublishReceipt:
         try:
-            payload = await self._post_json(
+            payload = await self._write_json(
+                "POST",
                 "me/threads_publish",
                 {"creation_id": container_id},
                 required_scopes=required_scopes,
@@ -298,15 +346,17 @@ class OfficialThreadsApi:
         *,
         required_scopes: tuple[str, ...],
     ) -> str:
-        payload = await self._post_json(
+        payload = await self._write_json(
+            "POST",
             path,
             fields,
             required_scopes=required_scopes,
         )
         return _required_numeric_response_id(payload)
 
-    async def _post_json(
+    async def _write_json(
         self,
+        method: Literal["POST", "DELETE"],
         path: str,
         fields: Mapping[str, str],
         *,
@@ -316,8 +366,16 @@ class OfficialThreadsApi:
     ) -> object:
         url = f"{self._base_url}/{path.lstrip('/')}"
         form_data = {**fields, "access_token": self._access_token}
+        if method == "DELETE":
+            request = self._client.stream(
+                method,
+                url,
+                params={"access_token": self._access_token},
+            )
+        else:
+            request = self._client.stream(method, url, data=form_data)
         try:
-            async with self._client.stream("POST", url, data=form_data) as response:
+            async with request as response:
                 status_code = response.status_code
                 headers = response.headers
                 body = await self._read_bounded_body(response)
@@ -434,6 +492,8 @@ class OfficialThreadsApi:
                 "The account has not granted the required permission(s): "
                 f"{', '.join(required_scopes)}."
             )
+        if status_code == 404:
+            return NotFoundError("Threads did not find the requested post.")
         if status_code >= 500:
             suffix = f", trace ID {trace_id}" if trace_id else ""
             return ServerError(f"Threads returned a server error (HTTP {status_code}{suffix}).")
@@ -523,10 +583,10 @@ def _required_id(payload: Mapping[str, object], key: str) -> str:
     raise ValidationError("Threads returned an invalid ID.")
 
 
-def _required_numeric_response_id(payload: object) -> str:
+def _required_numeric_response_id(payload: object, key: str = "id") -> str:
     if not isinstance(payload, dict):
         raise ValidationError("Threads returned an invalid ID response.")
-    value = payload.get("id")
+    value = payload.get(key)
     if isinstance(value, bool) or not isinstance(value, (str, int)):
         raise ValidationError("Threads returned an invalid ID.")
     identifier = str(value)

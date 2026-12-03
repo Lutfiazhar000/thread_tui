@@ -5,6 +5,7 @@ from typing import Protocol
 
 from thread_tui.api.errors import CapabilityNotSupported
 from thread_tui.api.models import (
+    DeleteReceipt,
     Page,
     PublishReceipt,
     RepostReceipt,
@@ -58,6 +59,8 @@ class ThreadsApiAdapter(Protocol):
     async def create_reply(self, text: str, reply_to_id: str) -> PublishReceipt: ...
 
     async def repost_post(self, post_id: str) -> RepostReceipt: ...
+
+    async def delete_post(self, post_id: str) -> DeleteReceipt: ...
 
     async def aclose(self) -> None: ...
 
@@ -154,6 +157,18 @@ REPOST_CAPABILITY = CapabilitySpec(
         "This client does not provide an undo action."
     ),
 )
+DELETE_POST_CAPABILITY = CapabilitySpec(
+    name="delete_post",
+    endpoint="DELETE /{threads-media-id}",
+    http_method="DELETE",
+    required_scopes=("threads_basic", "threads_delete"),
+    documentation_url="https://developers.facebook.com/documentation/threads/posts/delete-posts",
+    status=CapabilityStatus.IMPLEMENTED,
+    limitation=(
+        "Only posts created by the authenticated user can be deleted. Meta limits this "
+        "operation to 100 deletes per account per day."
+    ),
+)
 VERIFIED_READ_CAPABILITIES: Mapping[str, CapabilitySpec] = {
     PROFILE_CAPABILITY.name: PROFILE_CAPABILITY,
     OWN_POSTS_CAPABILITY.name: OWN_POSTS_CAPABILITY,
@@ -164,6 +179,7 @@ VERIFIED_WRITE_CAPABILITIES: Mapping[str, CapabilitySpec] = {
     TEXT_PUBLISH_CAPABILITY.name: TEXT_PUBLISH_CAPABILITY,
     CREATE_REPLY_CAPABILITY.name: CREATE_REPLY_CAPABILITY,
     REPOST_CAPABILITY.name: REPOST_CAPABILITY,
+    DELETE_POST_CAPABILITY.name: DELETE_POST_CAPABILITY,
 }
 
 

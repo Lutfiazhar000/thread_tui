@@ -9,6 +9,7 @@ from thread_tui.api.errors import (
     AuthenticationError,
     CapabilityNotSupported,
     NetworkError,
+    NotFoundError,
     PermissionDeniedError,
     RateLimitedError,
     ServerError,
@@ -152,6 +153,8 @@ def describe_error(error: Exception) -> str:
             return f"{error} Try again after {format_timestamp(error.retry_at)}."
         return str(error)
     if isinstance(error, PermissionDeniedError):
+        return str(error)
+    if isinstance(error, NotFoundError):
         return str(error)
     if isinstance(error, NetworkError):
         return f"{error} Check your connection and press r to retry."

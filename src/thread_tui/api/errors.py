@@ -33,6 +33,10 @@ class ValidationError(ThreadsApiError):
     """A request or response did not satisfy the verified API contract."""
 
 
+class NotFoundError(ThreadsApiError):
+    """The requested Threads post does not exist or is not visible to this app."""
+
+
 class AmbiguousWriteOutcomeError(ThreadsApiError):
     """A write may have succeeded, but the client did not receive confirmation."""
 

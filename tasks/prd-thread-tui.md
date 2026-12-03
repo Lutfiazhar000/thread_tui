@@ -258,12 +258,14 @@ Every story is intentionally narrow. Implement in order unless a dependency requ
 **Description:** As a user, I want to delete my own post so that I can manage my published content.
 
 **Acceptance Criteria:**
-- [ ] Delete is available only for content the API identifies as deletable by the authenticated user.
-- [ ] A destructive confirmation displays the post text or a clear identifying excerpt.
-- [ ] The action requires the documented delete permission.
-- [ ] The UI updates only after API confirmation.
-- [ ] The app never silently retries a destructive request after an ambiguous timeout.
-- [ ] Tests cover cancel, success, denied permission, not-found, and ambiguous network outcome.
+- [x] Delete is available only for content the API identifies as deletable by the authenticated user.
+- [x] A destructive confirmation displays the post text or a clear identifying excerpt.
+- [x] The action requires the documented delete permission.
+- [x] The UI updates only after API confirmation.
+- [x] The app never silently retries a destructive request after an ambiguous timeout.
+- [x] Tests cover cancel, success, denied permission, not-found, and ambiguous network outcome.
+
+**Implementation note:** Delete is offered only for non-repost posts selected from the authenticated user's own timeline. Ambiguous results disable another delete until the detail view is refreshed or the user returns to My Threads and refreshes the list.
 
 ### US-012: Search Threads content
 
@@ -459,7 +461,7 @@ This section is a **verification gate**, not a permanent assertion that every op
 | Read replies | Full-scope target | Require documented endpoint and scope |
 | Create replies | Full-scope target | Verify endpoint and all required scopes |
 | Repost | Supported posts | Use documented endpoint and scopes; require target preview and explicit confirmation; do not claim an undocumented reversal |
-| Delete own posts | Full-scope target | Require documented delete scope |
+| Delete own posts | Supported own posts | Require documented delete scope and API ownership confirmation |
 | Keyword search | Full-scope target | Require documented search permission and review status |
 | Public profile discovery | Full-scope target | Follow documented lookup semantics and restrictions |
 | Insights | Full-scope target | Show only currently supported metrics |

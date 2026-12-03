@@ -2,6 +2,7 @@ import pytest
 
 from thread_tui.api.base import (
     CREATE_REPLY_CAPABILITY,
+    DELETE_POST_CAPABILITY,
     REPOST_CAPABILITY,
     TEXT_PUBLISH_CAPABILITY,
     VERIFIED_READ_CAPABILITIES,
@@ -32,7 +33,12 @@ def test_replies_capability_declares_read_replies_scope() -> None:
 
 
 def test_write_capabilities_declare_verified_scopes() -> None:
-    assert set(VERIFIED_WRITE_CAPABILITIES) == {"text_publish", "create_reply", "repost"}
+    assert set(VERIFIED_WRITE_CAPABILITIES) == {
+        "text_publish",
+        "create_reply",
+        "repost",
+        "delete_post",
+    }
     for capability in VERIFIED_WRITE_CAPABILITIES:
         assert require_capability(VERIFIED_WRITE_CAPABILITIES, capability).name == capability
     assert TEXT_PUBLISH_CAPABILITY.required_scopes == (
@@ -47,6 +53,10 @@ def test_write_capabilities_declare_verified_scopes() -> None:
     assert REPOST_CAPABILITY.required_scopes == (
         "threads_basic",
         "threads_content_publish",
+    )
+    assert DELETE_POST_CAPABILITY.required_scopes == (
+        "threads_basic",
+        "threads_delete",
     )
 
 

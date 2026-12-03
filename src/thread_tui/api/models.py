@@ -47,3 +47,8 @@ class PublishReceipt:
 @dataclass(frozen=True, slots=True)
 class RepostReceipt:
     repost_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class DeleteReceipt:
+    deleted_id: str

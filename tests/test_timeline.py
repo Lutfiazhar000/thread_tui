@@ -12,6 +12,7 @@ from thread_tui.api.errors import (
     ServerError,
 )
 from thread_tui.api.models import (
+    DeleteReceipt,
     Page,
     PublishReceipt,
     RepostReceipt,
@@ -99,6 +100,12 @@ class FakeAdapter:
         if self.error is not None:
             raise self.error
         return RepostReceipt(repost_id="555")
+
+    async def delete_post(self, post_id: str) -> DeleteReceipt:
+        self.calls.append(("delete", post_id))
+        if self.error is not None:
+            raise self.error
+        return DeleteReceipt(deleted_id=post_id)
 
     async def aclose(self) -> None:
         self.closed = True
@@ -239,6 +246,35 @@ def test_ambiguous_repost_invalidates_cache_without_success_result() -> None:
 
     with pytest.raises(AmbiguousWriteOutcomeError):
         _run(service.repost_post("123"))
+
+    adapter.error = None
+    refreshed = _run(service.get_posts())
+
+    assert refreshed.source == "live"
+    assert len([call for call in adapter.calls if call[0] == "posts"]) == 2
+
+
+def test_confirmed_delete_invalidates_read_cache() -> None:
+    adapter = FakeAdapter()
+    service = TimelineService(adapter, Settings(cache_ttl_seconds=300), clock=lambda: 0.0)
+    _run(service.get_posts())
+
+    receipt = _run(service.delete_post("111"))
+    refreshed = _run(service.get_posts())
+
+    assert receipt == DeleteReceipt(deleted_id="111")
+    assert refreshed.source == "live"
+    assert len([call for call in adapter.calls if call[0] == "posts"]) == 2
+
+
+def test_ambiguous_delete_invalidates_cache_without_success_result() -> None:
+    adapter = FakeAdapter()
+    service = TimelineService(adapter, Settings(cache_ttl_seconds=300), clock=lambda: 0.0)
+    _run(service.get_posts())
+    adapter.error = AmbiguousWriteOutcomeError("refresh My Threads")
+
+    with pytest.raises(AmbiguousWriteOutcomeError):
+        _run(service.delete_post("111"))
 
     adapter.error = None
     refreshed = _run(service.get_posts())

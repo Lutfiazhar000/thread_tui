@@ -7,11 +7,12 @@ import pytest
 from thread_tui.api.errors import (
     AmbiguousWriteOutcomeError,
     NetworkError,
+    NotFoundError,
     PermissionDeniedError,
     RateLimitedError,
     ValidationError,
 )
-from thread_tui.api.models import PublishReceipt, RepostReceipt
+from thread_tui.api.models import DeleteReceipt, PublishReceipt, RepostReceipt
 from thread_tui.api.official_threads import (
     TEXT_CONTAINER_PROCESSING_SECONDS,
     OfficialThreadsApi,
@@ -82,6 +83,10 @@ def test_adapter_advertises_verified_write_capabilities() -> None:
             assert api.capabilities["repost"].required_scopes == (
                 "threads_basic",
                 "threads_content_publish",
+            )
+            assert api.capabilities["delete_post"].required_scopes == (
+                "threads_basic",
+                "threads_delete",
             )
 
     asyncio.run(scenario())
@@ -209,6 +214,134 @@ def test_repost_missing_id_is_ambiguous() -> None:
             lambda _: httpx.Response(200, json={"status": "ok"}),
             lambda api: api.repost_post("123"),
         )
+
+
+def test_delete_uses_documented_endpoint_and_confirms_matching_deleted_id() -> None:
+    receipt, requests, waits = run_write(
+        lambda _: httpx.Response(200, json={"success": True, "deleted_id": "123"}),
+        lambda api: api.delete_post("123"),
+        requested_scopes=("threads_basic", "threads_delete"),
+    )
+
+    assert receipt == DeleteReceipt(deleted_id="123")
+    assert len(requests) == 1
+    assert requests[0].method == "DELETE"
+    assert requests[0].url.path.endswith("/123")
+    assert requests[0].url.params["access_token"] == "private-token"
+    assert requests[0].read() == b""
+    assert waits == []
+
+
+def test_delete_requires_scope_before_network_request() -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        pytest.fail("A delete request must not be sent without required scopes.")
+
+    with pytest.raises(PermissionDeniedError, match="threads_delete"):
+        run_write(
+            handler,
+            lambda api: api.delete_post("123"),
+            requested_scopes=("threads_basic",),
+        )
+
+
+def test_invalid_delete_target_is_rejected_before_network_request() -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        pytest.fail("An invalid delete target must not be sent.")
+
+    with pytest.raises(ValidationError, match="media ID"):
+        run_write(
+            handler,
+            lambda api: api.delete_post("../me"),
+            requested_scopes=("threads_basic", "threads_delete"),
+        )
+
+
+def test_delete_permission_denial_and_not_found_are_reported() -> None:
+    with pytest.raises(PermissionDeniedError, match="threads_delete"):
+        run_write(
+            lambda _: httpx.Response(403, json={"error": {"code": 200}}),
+            lambda api: api.delete_post("123"),
+            requested_scopes=("threads_basic", "threads_delete"),
+        )
+
+    with pytest.raises(NotFoundError, match="did not find"):
+        run_write(
+            lambda _: httpx.Response(404, json={}),
+            lambda api: api.delete_post("123"),
+            requested_scopes=("threads_basic", "threads_delete"),
+        )
+
+
+def test_delete_rate_limit_is_reported() -> None:
+    with pytest.raises(RateLimitedError):
+        run_write(
+            lambda _: httpx.Response(429, json={}),
+            lambda api: api.delete_post("123"),
+            requested_scopes=("threads_basic", "threads_delete"),
+        )
+
+
+def test_delete_false_success_is_reported_as_failure() -> None:
+    with pytest.raises(ValidationError, match="did not delete"):
+        run_write(
+            lambda _: httpx.Response(200, json={"success": False, "deleted_id": "123"}),
+            lambda api: api.delete_post("123"),
+            requested_scopes=("threads_basic", "threads_delete"),
+        )
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        {"success": True},
+        {"success": True, "deleted_id": "999"},
+        {"deleted_id": "123"},
+    ],
+)
+def test_delete_unconfirmed_success_is_ambiguous(response: dict[str, object]) -> None:
+    with pytest.raises(AmbiguousWriteOutcomeError, match="Refresh My Threads"):
+        run_write(
+            lambda _: httpx.Response(200, json=response),
+            lambda api: api.delete_post("123"),
+            requested_scopes=("threads_basic", "threads_delete"),
+        )
+
+
+def test_delete_timeout_is_ambiguous_and_never_retried() -> None:
+    request_count = 0
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        nonlocal request_count
+        request_count += 1
+        raise httpx.ReadTimeout("private-token")
+
+    with pytest.raises(AmbiguousWriteOutcomeError, match="Refresh My Threads") as error:
+        run_write(
+            handler,
+            lambda api: api.delete_post("123"),
+            requested_scopes=("threads_basic", "threads_delete"),
+        )
+
+    assert request_count == 1
+    assert "private-token" not in str(error.value)
+
+
+def test_delete_server_error_is_ambiguous_and_never_retried() -> None:
+    request_count = 0
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        nonlocal request_count
+        request_count += 1
+        return httpx.Response(500, json={})
+
+    with pytest.raises(AmbiguousWriteOutcomeError):
+        run_write(
+            handler,
+            lambda api: api.delete_post("123"),
+            requested_scopes=("threads_basic", "threads_delete"),
+        )
+
+    assert request_count == 1
 
 
 def test_missing_permissions_fail_before_any_write_request() -> None:

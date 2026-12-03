@@ -273,6 +273,17 @@ class ThreadTuiApp(App[None]):
         else:
             self.query_one("#status-line", Static).update(message)
 
+    def _post_deleted(self) -> None:
+        self.run_worker(
+            self._return_home_after_delete(),
+            exclusive=True,
+            group="delete-post",
+        )
+
+    async def _return_home_after_delete(self) -> None:
+        await self.action_show_home()
+        self.action_refresh_home()
+
     def _composer_closed(self, outcome: ComposerOutcome | None) -> None:
         if outcome is None:
             return
@@ -340,6 +351,11 @@ class ThreadTuiApp(App[None]):
                         event.item.post,
                         on_reply=self.open_reply_composer,
                         can_reply=(
+                            event.item.post.media_type is not None
+                            and event.item.post.media_type != "REPOST_FACADE"
+                        ),
+                        on_deleted=self._post_deleted,
+                        can_delete=(
                             event.item.post.media_type is not None
                             and event.item.post.media_type != "REPOST_FACADE"
                         ),

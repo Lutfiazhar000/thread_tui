@@ -116,7 +116,9 @@ def test_oauth_config_persists_only_requested_permissions() -> None:
         {
             "THREAD_TUI_CLIENT_ID": "123",
             "THREAD_TUI_REDIRECT_URI": "https://example.test/callback",
-            "THREAD_TUI_SCOPES": ("threads_basic,threads_content_publish,threads_manage_replies"),
+            "THREAD_TUI_SCOPES": (
+                "threads_basic,threads_content_publish,threads_manage_replies,threads_delete"
+            ),
         }
     )
 
@@ -124,6 +126,7 @@ def test_oauth_config_persists_only_requested_permissions() -> None:
         "threads_basic",
         "threads_content_publish",
         "threads_manage_replies",
+        "threads_delete",
     )
 
 

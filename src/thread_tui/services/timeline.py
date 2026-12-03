@@ -13,6 +13,7 @@ from thread_tui.api.errors import (
     ServerError,
 )
 from thread_tui.api.models import (
+    DeleteReceipt,
     Page,
     PublishReceipt,
     RepostReceipt,
@@ -68,6 +69,8 @@ class ThreadsService(ReadService, Protocol):
     async def create_reply(self, text: str, reply_to_id: str) -> PublishReceipt: ...
 
     async def repost_post(self, post_id: str) -> RepostReceipt: ...
+
+    async def delete_post(self, post_id: str) -> DeleteReceipt: ...
 
 
 class TimelineService:
@@ -168,6 +171,15 @@ class TimelineService:
     async def repost_post(self, post_id: str) -> RepostReceipt:
         try:
             receipt = await self._adapter.repost_post(post_id)
+        except AmbiguousWriteOutcomeError:
+            self.clear_cache()
+            raise
+        self.clear_cache()
+        return receipt
+
+    async def delete_post(self, post_id: str) -> DeleteReceipt:
+        try:
+            receipt = await self._adapter.delete_post(post_id)
         except AmbiguousWriteOutcomeError:
             self.clear_cache()
             raise

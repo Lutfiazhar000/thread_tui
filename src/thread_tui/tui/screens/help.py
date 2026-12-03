@@ -57,6 +57,7 @@ class HelpScreen(ModalScreen[None]):
                     "  n             Load the next page of posts or replies\n"
                     "  c             Compose a text post\n"
                     "  a             Reply to your own top-level post\n"
+                    "  d             Delete a post from your own timeline\n"
                     "  Shift+R       Repost by numeric media ID after preview\n"
                     "  p             Open your profile\n"
                     "  h             Return to My Threads\n"
@@ -64,7 +65,7 @@ class HelpScreen(ModalScreen[None]):
                     "  q             Quit from the main view\n"
                     "\n"
                     "Not available\n"
-                    "  Media posts, replies to arbitrary public posts, deleting, search,\n"
+                    "  Media posts, replies to arbitrary public posts, search,\n"
                     "  and other unsupported write actions are not implemented."
                 )
             yield Button("Close", id="close-help", variant="primary")

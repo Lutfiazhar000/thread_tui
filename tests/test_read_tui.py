@@ -6,6 +6,7 @@ from typing import Any
 
 from thread_tui.api.errors import AmbiguousWriteOutcomeError, NetworkError, PermissionDeniedError
 from thread_tui.api.models import (
+    DeleteReceipt,
     Page,
     PublishReceipt,
     RepostReceipt,
@@ -16,6 +17,7 @@ from thread_tui.app import ThreadTuiApp
 from thread_tui.config.settings import Settings
 from thread_tui.services.timeline import ReadResult
 from thread_tui.tui.screens.composer import ComposerScreen
+from thread_tui.tui.screens.delete_confirmation import DeleteConfirmationScreen
 from thread_tui.tui.screens.post_detail import PostDetailScreen
 from thread_tui.tui.screens.profile import ProfileScreen
 from thread_tui.tui.screens.repost import RepostScreen
@@ -46,6 +48,8 @@ class FakeService:
         self.publish_calls: list[tuple[str, str | None]] = []
         self.repost_error: Exception | None = None
         self.repost_calls: list[str] = []
+        self.delete_error: Exception | None = None
+        self.delete_calls: list[str] = []
         self.closed = False
 
     async def get_profile(self, *, refresh: bool = False) -> ReadResult[ThreadsProfile]:
@@ -106,6 +110,17 @@ class FakeService:
         if self.repost_error is not None:
             raise self.repost_error
         return RepostReceipt(repost_id="902")
+
+    async def delete_post(self, post_id: str) -> DeleteReceipt:
+        self.delete_calls.append(post_id)
+        if self.delete_error is not None:
+            raise self.delete_error
+        if self.posts_page is not None:
+            self.posts_page = Page(
+                tuple(post for post in self.posts_page.items if post.post_id != post_id),
+                self.posts_page.next_cursor,
+            )
+        return DeleteReceipt(deleted_id=post_id)
 
     def clear_cache(self) -> None:
         return None
@@ -468,6 +483,180 @@ def test_ambiguous_repost_outcome_blocks_retry() -> None:
         assert (
             "outcome unknown" in str(pilot.app.screen.query_one("#detail-status").render()).lower()
         )
+
+    run_app(service, scenario)
+
+
+def test_delete_cancel_shows_post_identifying_confirmation_without_request() -> None:
+    service = FakeService()
+    own_post = ThreadsPost(
+        post_id="777",
+        text="My own post",
+        username="user",
+        timestamp=None,
+        media_type="TEXT_POST",
+    )
+    service.posts_page = Page((own_post,), None)
+
+    async def scenario(pilot: Any) -> None:
+        await pilot.press("enter")
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause()
+        detail = pilot.app.screen
+        assert isinstance(detail, PostDetailScreen)
+        assert detail.query_one("#delete-button").display
+
+        await pilot.press("d")
+        await pilot.pause()
+        screen = pilot.app.screen
+        assert isinstance(screen, DeleteConfirmationScreen)
+        preview = str(screen.query_one("#delete-preview-body").render())
+        assert "My own post" in preview
+        assert "Post ID: 777" in preview
+
+        await pilot.press("escape")
+        await pilot.pause()
+        assert isinstance(pilot.app.screen, PostDetailScreen)
+        assert service.delete_calls == []
+
+    run_app(service, scenario)
+
+
+def test_repost_facade_does_not_offer_delete_action() -> None:
+    service = FakeService()
+    repost_facade = ThreadsPost(
+        post_id="778",
+        text="A repost facade",
+        username="user",
+        timestamp=None,
+        media_type="REPOST_FACADE",
+    )
+    service.posts_page = Page((repost_facade,), None)
+
+    async def scenario(pilot: Any) -> None:
+        await pilot.press("enter")
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause()
+        detail = pilot.app.screen
+        assert isinstance(detail, PostDetailScreen)
+        assert len(detail.query("#delete-button")) == 0
+
+        await pilot.press("d")
+        await pilot.pause()
+        assert not isinstance(pilot.app.screen, DeleteConfirmationScreen)
+        assert service.delete_calls == []
+
+    run_app(service, scenario)
+
+
+def test_delete_success_returns_home_and_refreshes_posts() -> None:
+    service = FakeService()
+    own_post = ThreadsPost(
+        post_id="777",
+        text="Post to delete",
+        username="user",
+        timestamp=None,
+        media_type="TEXT_POST",
+    )
+    service.posts_page = Page((own_post,), None)
+
+    async def scenario(pilot: Any) -> None:
+        await pilot.press("enter")
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause()
+        await pilot.press("d")
+        await pilot.pause()
+        screen = pilot.app.screen
+        assert isinstance(screen, DeleteConfirmationScreen)
+
+        screen.query_one("#delete-confirm-button").press()
+        await pilot.pause()
+        await pilot.app.workers.wait_for_complete()
+        assert service.delete_calls == ["777"]
+        assert "Deleted successfully" in str(screen.query_one("#delete-status").render())
+
+        screen.query_one("#delete-close-button").press()
+        await pilot.pause()
+        await pilot.app.workers.wait_for_complete()
+        assert not isinstance(pilot.app.screen, DeleteConfirmationScreen)
+        assert service.post_calls[-1] == (None, True)
+        assert "No posts returned" in str(pilot.app.query_one("#posts-state").render())
+
+    run_app(service, scenario)
+
+
+def test_delete_permission_error_is_shown_without_false_success() -> None:
+    service = FakeService()
+    service.delete_error = PermissionDeniedError("threads_delete")
+    own_post = ThreadsPost(
+        post_id="777",
+        text="Post to delete",
+        username="user",
+        timestamp=None,
+        media_type="TEXT_POST",
+    )
+    service.posts_page = Page((own_post,), None)
+
+    async def scenario(pilot: Any) -> None:
+        await pilot.press("enter")
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause()
+        await pilot.press("d")
+        await pilot.pause()
+        screen = pilot.app.screen
+        assert isinstance(screen, DeleteConfirmationScreen)
+        screen.query_one("#delete-confirm-button").press()
+        await pilot.pause()
+        await pilot.app.workers.wait_for_complete()
+
+        assert "threads_delete" in str(screen.query_one("#delete-status").render())
+        assert "Deleted successfully" not in str(screen.query_one("#delete-status").render())
+        assert screen.query_one("#delete-confirm-button").display
+
+    run_app(service, scenario)
+
+
+def test_ambiguous_delete_locks_action_until_post_is_refreshed() -> None:
+    service = FakeService()
+    service.delete_error = AmbiguousWriteOutcomeError("refresh My Threads")
+    own_post = ThreadsPost(
+        post_id="777",
+        text="Possibly deleted",
+        username="user",
+        timestamp=None,
+        media_type="TEXT_POST",
+    )
+    service.posts_page = Page((own_post,), None)
+
+    async def scenario(pilot: Any) -> None:
+        await pilot.press("enter")
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause()
+        await pilot.press("d")
+        await pilot.pause()
+        screen = pilot.app.screen
+        assert isinstance(screen, DeleteConfirmationScreen)
+        screen.query_one("#delete-confirm-button").press()
+        await pilot.pause()
+        await pilot.app.workers.wait_for_complete()
+        assert "Do not retry" in str(screen.query_one("#delete-status").render())
+
+        screen.query_one("#delete-close-button").press()
+        await pilot.pause()
+        detail = pilot.app.screen
+        assert isinstance(detail, PostDetailScreen)
+        assert detail.query_one("#delete-button").disabled
+        assert service.delete_calls == ["777"]
+
+        await pilot.press("d")
+        await pilot.pause()
+        assert isinstance(pilot.app.screen, PostDetailScreen)
+        assert service.delete_calls == ["777"]
+
+        await pilot.press("r")
+        await pilot.app.workers.wait_for_complete()
+        assert not detail.query_one("#delete-button").disabled
+        assert service.delete_calls == ["777"]
 
     run_app(service, scenario)
 

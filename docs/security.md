@@ -9,7 +9,7 @@ Configure a Meta app with the Threads use case and register the exact redirect U
 - `THREAD_TUI_REDIRECT_URI` — exact registered redirect URI. HTTPS is required except for a loopback HTTP address used during local development.
 - `THREAD_TUI_SCOPES` — optional comma-separated scopes. Defaults to `threads_basic`; request no additional permissions unless a user-enabled feature requires them.
 
-For text publishing and reposts, request `threads_content_publish`. For replies to your own top-level posts, request both `threads_content_publish` and `threads_manage_replies`. After changing scopes, run `thread-tui login` again; the locally stored requested-scope list is used to avoid sending writes that were never requested.
+For text publishing and reposts, request `threads_content_publish`. For replies to your own top-level posts, request both `threads_content_publish` and `threads_manage_replies`. For deleting eligible own posts, request `threads_delete`. After changing scopes, run `thread-tui login` again; the locally stored requested-scope list is used to avoid sending writes that were never requested.
 
 Do not put the app secret or access token in TOML, command-line arguments, source files, screenshots, issue reports, or commits. The app secret is still exposed to the local process when provided in an environment variable. Use a developer-owned app for local development; never ship its secret inside a binary.
 
@@ -31,7 +31,7 @@ Short-lived tokens expire after about one hour. Long-lived token exchange is not
 
 Post text, usernames, topic tags, permalinks, and error text are treated as untrusted. Terminal control characters and bidirectional overrides are stripped, and remote text is rendered as Rich `Text` objects rather than markup strings. Media files are not downloaded in list or detail views.
 
-The composer displays the exact draft and requires a separate confirmation before sending. Reposting requires a live lookup and preview of the target post followed by explicit confirmation. API tokens are sent in form bodies for write operations and are not written to logs. A timeout or server error during publishing or reposting is treated as an unknown outcome: the app does not retry and asks the user to check Threads first. No repost undo action is provided because no reversal endpoint is documented.
+The composer displays the exact draft and requires a separate confirmation before sending. Reposting requires a live lookup and preview of the target post followed by explicit confirmation. Deleting shows the post text and ID and requires a separate destructive confirmation. POST write tokens are sent in form bodies; the documented DELETE endpoint uses an `access_token` request parameter. The app does not log request URLs or token values. A timeout or server error during publishing, reposting, or deleting is treated as an unknown outcome; the app does not retry and asks the user to verify in Threads first. No repost undo action is provided because no reversal endpoint is documented.
 
 ## Cache
 

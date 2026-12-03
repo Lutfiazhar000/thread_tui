@@ -4,18 +4,22 @@ from collections.abc import Callable
 
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Vertical, VerticalScroll
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import Screen
 from textual.widgets import Button, Footer, ListView, Static
 
-from thread_tui.api.errors import PermissionDeniedError, ThreadsApiError
+from thread_tui.api.errors import NotFoundError, PermissionDeniedError, ThreadsApiError
 from thread_tui.api.models import Page, ThreadsPost
-from thread_tui.services.timeline import ReadResult, ReadService
+from thread_tui.services.timeline import ReadResult, ThreadsService
 from thread_tui.tui.formatting import (
     describe_error,
     describe_replies_error,
     format_post_body,
     source_label,
+)
+from thread_tui.tui.screens.delete_confirmation import (
+    DeleteConfirmationScreen,
+    DeleteOutcome,
 )
 from thread_tui.tui.widgets import PostListView, ReplyListItem
 
@@ -29,6 +33,7 @@ class PostDetailScreen(Screen[None]):
         Binding("h", "app.show_home", "Home"),
         Binding("?", "app.show_help", "Help"),
         Binding("a", "reply", "Reply", show=False),
+        Binding("d", "delete", "Delete", show=False),
     ]
 
     CSS = """
@@ -54,6 +59,15 @@ class PostDetailScreen(Screen[None]):
         height: auto;
     }
 
+    #post-actions {
+        height: auto;
+        margin-bottom: 1;
+    }
+
+    #post-actions Button {
+        margin-right: 1;
+    }
+
     #replies-heading {
         margin-top: 1;
     }
@@ -71,17 +85,21 @@ class PostDetailScreen(Screen[None]):
 
     def __init__(
         self,
-        service: ReadService,
+        service: ThreadsService,
         post: ThreadsPost,
         *,
         on_reply: Callable[[str], None] | None = None,
         can_reply: bool = False,
+        on_deleted: Callable[[], None] | None = None,
+        can_delete: bool = False,
     ) -> None:
         super().__init__()
         self._service = service
         self._post = post
         self._on_reply = on_reply
         self._can_reply = can_reply
+        self._on_deleted = on_deleted
+        self._can_delete = can_delete
         self._next_cursor: str | None = None
         self._reply_ids: set[str] = set()
         self._loading = False
@@ -93,8 +111,12 @@ class PostDetailScreen(Screen[None]):
             yield Static("Loading post…", id="detail-status")
             with VerticalScroll(id="detail-scroll"):
                 yield Static(format_post_body(self._post), id="detail-body")
-            if self._can_reply:
-                yield Button("Reply to this post", id="reply-button", variant="primary")
+            if self._can_reply or self._can_delete:
+                with Horizontal(id="post-actions"):
+                    if self._can_reply:
+                        yield Button("Reply to this post", id="reply-button", variant="primary")
+                    if self._can_delete:
+                        yield Button("Delete this post", id="delete-button", variant="error")
             yield Static("Replies", id="replies-heading", classes="section-heading")
             yield Static("Loading replies…", id="replies-status")
             yield PostListView(id="reply-list")
@@ -110,9 +132,36 @@ class PostDetailScreen(Screen[None]):
         if self._can_reply and self._on_reply is not None:
             self._on_reply(self._post.post_id)
 
+    def action_delete(self) -> None:
+        if not self._can_delete:
+            return
+        delete_button = self.query_one("#delete-button", Button)
+        if not delete_button.display or delete_button.disabled:
+            return
+        self.app.push_screen(
+            DeleteConfirmationScreen(self._service, self._post),
+            callback=self._delete_closed,
+        )
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "reply-button":
             self.action_reply()
+        elif event.button.id == "delete-button":
+            self.action_delete()
+
+    def _delete_closed(self, outcome: DeleteOutcome | None) -> None:
+        if outcome is DeleteOutcome.DELETED:
+            if self._on_deleted is not None:
+                self._on_deleted()
+            else:
+                self.query_one("#detail-status", Static).update("Post deleted successfully.")
+        elif outcome is DeleteOutcome.UNKNOWN:
+            if self._can_delete:
+                self.query_one("#delete-button", Button).disabled = True
+            self.query_one("#detail-status", Static).update(
+                "Delete outcome unknown. Press r to check the post; do not retry before "
+                "refreshing My Threads."
+            )
 
     def action_load_more(self) -> None:
         if self._loading or self._replies_unavailable or self._next_cursor is None:
@@ -147,6 +196,25 @@ class PostDetailScreen(Screen[None]):
         post_note = "Using the post selected from the timeline"
         try:
             result = await self._service.get_post(self._post.post_id, refresh=refresh)
+        except NotFoundError as exc:
+            self._can_reply = False
+            self._can_delete = False
+            status.update(
+                f"{describe_error(exc)} The post may have been deleted. "
+                "Return to My Threads and refresh to verify."
+            )
+            self.query_one("#detail-body", Static).update("Post unavailable.")
+            self.query_one("#detail-scroll", VerticalScroll).display = False
+            self.query_one("#replies-heading", Static).display = False
+            replies_status.update("")
+            replies_status.display = False
+            reply_list.display = False
+            if self._can_reply:
+                self.query_one("#reply-button", Button).display = False
+            if self._can_delete:
+                self.query_one("#delete-button", Button).display = False
+            self._loading = False
+            return
         except ThreadsApiError as exc:
             post_note = describe_error(exc)
         except Exception as exc:  # pragma: no cover - defensive UI boundary
@@ -154,9 +222,19 @@ class PostDetailScreen(Screen[None]):
             post_note = describe_error(exc)
         else:
             self._post = result.value
+            if self._can_delete and self._post.media_type == "REPOST_FACADE":
+                self._can_delete = False
+                self.query_one("#delete-button", Button).display = False
             post_note = source_label(result)
 
+        self.query_one("#detail-scroll", VerticalScroll).display = True
         self.query_one("#detail-body", Static).update(format_post_body(self._post))
+        if self._can_reply:
+            self.query_one("#reply-button", Button).display = True
+        if self._can_delete:
+            delete_button = self.query_one("#delete-button", Button)
+            delete_button.display = True
+            delete_button.disabled = False
         status.update(f"Post • {post_note}")
 
         try:

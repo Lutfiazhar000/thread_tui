@@ -1,8 +1,8 @@
 # thread_tui
 
-A keyboard-first Threads terminal client for Windows and Linux. The project foundation, **Phase 2: API contract and authentication**, **Phase 3: read-only experience**, **Phase 4: text publishing and replies**, and the first **Phase 5 capability: reposting** are implemented.
+A keyboard-first Threads terminal client for Windows and Linux. The project foundation, **Phase 2: API contract and authentication**, **Phase 3: read-only experience**, **Phase 4: text publishing and replies**, and the first two **Phase 5 capabilities: reposting and deleting own posts** are implemented.
 
-The current release can authorize an account, show the authenticated profile, list the account's own posts with pagination, open a post, read top-level replies, publish text posts, reply to the authenticated user's own top-level posts, and repost API-accessible posts by numeric media ID. It does not publish media, reply to arbitrary public posts, delete, search, or download media. Every feature will be added only after its endpoint, permissions, and behavior are verified against Meta's official documentation.
+The current release can authorize an account, show the authenticated profile, list the account's own posts with pagination, open a post, read top-level replies, publish text posts, reply to the authenticated user's own top-level posts, repost API-accessible posts by numeric media ID, and delete eligible posts from the authenticated user's own timeline. It does not publish media, reply to arbitrary public posts, search, or download media. Every feature will be added only after its endpoint, permissions, and behavior are verified against Meta's official documentation.
 
 See the [API capability matrix](docs/api-capability-matrix.md) for verified endpoints and current implementation status, the [architecture notes](docs/architecture.md) for the layer boundaries, and [security notes](docs/security.md) before configuring OAuth.
 
@@ -57,6 +57,8 @@ The command prints an authorization URL, opens it in the default browser when po
 THREAD_TUI_SCOPES=threads_basic,threads_read_replies,threads_content_publish,threads_manage_replies
 ```
 
+To enable deleting your own posts, add `threads_delete` to the requested scopes and run `thread-tui login` again.
+
 The access token is stored in the OS credential store. The non-secret active user ID is stored in the platform configuration directory (`account.json`). Set `THREAD_TUI_USER_ID` to select a stored account explicitly.
 
 Meta's short-lived token exchange returns a token valid for about one hour. The documented long-lived exchange requires the app secret and is described by Meta as a server-side operation, so this desktop client does not implement it. Run `thread-tui login` again when the token expires.
@@ -86,6 +88,7 @@ Without a saved account, the app explains that `thread-tui login` is required an
 | `n` | Load the next page of posts or replies |
 | `c` | Compose a text post |
 | `a` | Reply to your own top-level post |
+| `d` | Delete your own post from its detail view |
 | `Shift+R` | Repost a post by numeric media ID |
 | `p` | Open your profile |
 | `h` | Return to My Threads |
@@ -134,6 +137,8 @@ Secrets do not belong in the TOML file. See [security notes](docs/security.md) f
 - The composer validates the Threads text limit and requires a preview followed by a separate confirmation before publishing.
 - Text posts and replies use Meta's two-step container/publish flow. The UI indicates the processing wait; a lost final response is reported as unknown and is never retried automatically.
 - Reply actions are limited to the authenticated user's own top-level posts. The app preflights the scopes requested during login and reports when reauthorization is needed.
+- Delete is offered only for non-repost posts selected from the authenticated user's own timeline. It requires `threads_delete` and a destructive confirmation; Meta limits deletes to 100 per account per day.
+- If a delete request has an ambiguous result, the UI disables retry until the user refreshes My Threads to verify whether the post remains.
 - Reposting requires `threads_content_publish`. Enter a numeric media ID, review the live API result, and confirm before the single repost request. Only posts accessible to the app can be reposted; this app has no undo action.
 - If a repost request times out, returns a server error, or lacks a confirmed repost ID, the outcome is shown as unknown. Check your Threads profile's Reposts tab before retrying.
 - A confirmed post, reply, or repost clears the read cache; check the app for the result rather than treating an unconfirmed request as successful.
@@ -150,10 +155,11 @@ python -m mypy
 
 ## Current limitations
 
-- Media publishing, replies to arbitrary public posts, deleting, search, insights, and moderation are not implemented.
+- Media publishing, replies to arbitrary public posts, search, insights, and moderation are not implemented.
+- Delete is limited to eligible posts in the authenticated user's own timeline; the app relies on the API's ownership check and 100-deletes-per-day limit.
 - Reposting requires a media ID the user already knows and the app can retrieve; public post search is not implemented. Reposts cannot be undone in this app.
 - The profile and feed are for the authenticated app-scoped user. Repost previews may read a single post by numeric ID; visibility depends on app access and post eligibility.
 - The short-lived token expires after about one hour and must be renewed with `thread-tui login`; long-lived token exchange is not implemented.
 - Media previews, notifications, direct messages, likes, bookmarks, and follow actions are not promised by the API contract and are not implemented.
-- Automated tests use mocked HTTP responses and never require a real token or publish real content.
+- Automated tests use mocked HTTP responses and never require a real token or issue real publish, repost, or delete requests.
 - Cross-platform CI is configured for Windows and Linux. Local development so far has been verified on Windows with Python 3.13.15.
