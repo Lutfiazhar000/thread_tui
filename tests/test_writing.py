@@ -8,9 +8,10 @@ from thread_tui.api.errors import (
     AmbiguousWriteOutcomeError,
     NetworkError,
     PermissionDeniedError,
+    RateLimitedError,
     ValidationError,
 )
-from thread_tui.api.models import PublishReceipt
+from thread_tui.api.models import PublishReceipt, RepostReceipt
 from thread_tui.api.official_threads import (
     TEXT_CONTAINER_PROCESSING_SECONDS,
     OfficialThreadsApi,
@@ -78,6 +79,10 @@ def test_adapter_advertises_verified_write_capabilities() -> None:
                 "threads_content_publish",
                 "threads_manage_replies",
             )
+            assert api.capabilities["repost"].required_scopes == (
+                "threads_basic",
+                "threads_content_publish",
+            )
 
     asyncio.run(scenario())
 
@@ -127,6 +132,83 @@ def test_reply_uses_documented_target_id_and_permissions() -> None:
     assert "reply_to_id=123" in requests[0].read().decode()
     assert requests[1].url.path.endswith("/me/threads_publish")
     assert waits == [TEXT_CONTAINER_PROCESSING_SECONDS]
+
+
+def test_repost_uses_documented_endpoint_and_confirms_repost_id() -> None:
+    receipt, requests, waits = run_write(
+        lambda _: httpx.Response(200, json={"id": "456"}),
+        lambda api: api.repost_post("123"),
+    )
+
+    assert receipt == RepostReceipt(repost_id="456")
+    assert len(requests) == 1
+    assert requests[0].method == "POST"
+    assert requests[0].url.path.endswith("/123/repost")
+    assert requests[0].read().decode() == "access_token=private-token"
+    assert requests[0].url.query == b""
+    assert waits == []
+
+
+def test_repost_requires_publish_scope_before_network_request() -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        pytest.fail("A repost request must not be sent without required scopes.")
+
+    with pytest.raises(PermissionDeniedError, match="threads_content_publish"):
+        run_write(
+            handler,
+            lambda api: api.repost_post("123"),
+            requested_scopes=("threads_basic",),
+        )
+
+
+def test_repost_permission_denial_is_reported() -> None:
+    with pytest.raises(PermissionDeniedError, match="threads_content_publish"):
+        run_write(
+            lambda _: httpx.Response(403, json={"error": {"code": 200}}),
+            lambda api: api.repost_post("123"),
+        )
+
+
+def test_invalid_repost_target_is_rejected_before_network_request() -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        pytest.fail("An invalid repost target must not be sent.")
+
+    with pytest.raises(ValidationError, match="media ID"):
+        run_write(
+            handler,
+            lambda api: api.repost_post("../me"),
+        )
+
+
+def test_repost_rate_limit_is_reported_without_success() -> None:
+    with pytest.raises(RateLimitedError):
+        run_write(
+            lambda _: httpx.Response(429, headers={"Retry-After": "30"}, json={}),
+            lambda api: api.repost_post("123"),
+        )
+
+
+def test_repost_server_error_is_ambiguous_and_not_retried() -> None:
+    request_count = 0
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        nonlocal request_count
+        request_count += 1
+        return httpx.Response(500, json={})
+
+    with pytest.raises(AmbiguousWriteOutcomeError, match="Reposts tab") as error:
+        run_write(handler, lambda api: api.repost_post("123"))
+
+    assert request_count == 1
+    assert "reposted the post" in str(error.value)
+
+
+def test_repost_missing_id_is_ambiguous() -> None:
+    with pytest.raises(AmbiguousWriteOutcomeError, match="did not confirm its ID"):
+        run_write(
+            lambda _: httpx.Response(200, json={"status": "ok"}),
+            lambda api: api.repost_post("123"),
+        )
 
 
 def test_missing_permissions_fail_before_any_write_request() -> None:

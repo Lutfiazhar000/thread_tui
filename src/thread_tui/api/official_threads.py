@@ -17,6 +17,7 @@ from thread_tui.api.base import (
     POST_DETAIL_CAPABILITY,
     PROFILE_CAPABILITY,
     REPLIES_CAPABILITY,
+    REPOST_CAPABILITY,
     TEXT_PUBLISH_CAPABILITY,
     CapabilitySpec,
 )
@@ -29,8 +30,14 @@ from thread_tui.api.errors import (
     ServerError,
     ValidationError,
 )
-from thread_tui.api.models import Page, PublishReceipt, ThreadsPost, ThreadsProfile
-from thread_tui.api.validation import validate_text_post
+from thread_tui.api.models import (
+    Page,
+    PublishReceipt,
+    RepostReceipt,
+    ThreadsPost,
+    ThreadsProfile,
+)
+from thread_tui.api.validation import validate_media_id, validate_text_post
 
 DEFAULT_API_BASE_URL: Final = "https://graph.threads.com/v1.0"
 MAX_RESPONSE_BYTES: Final = 2 * 1024 * 1024
@@ -85,7 +92,7 @@ _TRACE_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 class OfficialThreadsApi:
-    """Adapter for the documented read and text-publishing Threads Graph API endpoints."""
+    """Adapter for documented Threads read, text-publishing, and repost endpoints."""
 
     def __init__(
         self,
@@ -126,6 +133,7 @@ class OfficialThreadsApi:
             REPLIES_CAPABILITY.name: REPLIES_CAPABILITY,
             TEXT_PUBLISH_CAPABILITY.name: TEXT_PUBLISH_CAPABILITY,
             CREATE_REPLY_CAPABILITY.name: CREATE_REPLY_CAPABILITY,
+            REPOST_CAPABILITY.name: REPOST_CAPABILITY,
         }
 
     async def aclose(self) -> None:
@@ -163,7 +171,7 @@ class OfficialThreadsApi:
         return _parse_post_page(payload)
 
     async def get_post(self, post_id: str) -> ThreadsPost:
-        validated_id = _validated_media_id(post_id)
+        validated_id = validate_media_id(post_id)
         payload = await self._get_json(
             validated_id,
             {"fields": ",".join(POST_FIELDS)},
@@ -178,7 +186,7 @@ class OfficialThreadsApi:
         after: str | None = None,
         limit: int = 20,
     ) -> Page[ThreadsPost]:
-        validated_id = _validated_media_id(post_id)
+        validated_id = validate_media_id(post_id)
         parameters = {
             "fields": ",".join(REPLY_FIELDS),
             "reverse": "false",
@@ -203,7 +211,7 @@ class OfficialThreadsApi:
 
     async def create_reply(self, text: str, reply_to_id: str) -> PublishReceipt:
         validate_text_post(text)
-        validated_reply_id = _validated_media_id(reply_to_id)
+        validated_reply_id = validate_media_id(reply_to_id)
         required_scopes = CREATE_REPLY_CAPABILITY.required_scopes
         self._require_requested_scopes(required_scopes)
         container_id = await self._post_form(
@@ -217,6 +225,27 @@ class OfficialThreadsApi:
         )
         await self._sleep(TEXT_CONTAINER_PROCESSING_SECONDS)
         return await self._publish_container(container_id, required_scopes)
+
+    async def repost_post(self, post_id: str) -> RepostReceipt:
+        validated_id = validate_media_id(post_id)
+        required_scopes = REPOST_CAPABILITY.required_scopes
+        self._require_requested_scopes(required_scopes)
+        payload = await self._post_json(
+            f"{validated_id}/repost",
+            {},
+            required_scopes=required_scopes,
+            ambiguous_action="reposted the post",
+            ambiguous_recovery="Check your Threads profile's Reposts tab before retrying.",
+        )
+        try:
+            repost_id = _required_numeric_response_id(payload)
+        except ValidationError as exc:
+            raise _ambiguous_write_error(
+                "reposted the post",
+                "did not confirm its ID",
+                "Check your Threads profile's Reposts tab before retrying.",
+            ) from exc
+        return RepostReceipt(repost_id=repost_id)
 
     async def _create_text_container(self, text: str, scopes: tuple[str, ...]) -> str:
         return await self._post_form(
@@ -235,7 +264,8 @@ class OfficialThreadsApi:
                 "me/threads_publish",
                 {"creation_id": container_id},
                 required_scopes=required_scopes,
-                outcome_ambiguous=True,
+                ambiguous_action="published the content",
+                ambiguous_recovery="Check your profile before retrying.",
             )
         except ValidationError as exc:
             raise AmbiguousWriteOutcomeError(
@@ -281,7 +311,8 @@ class OfficialThreadsApi:
         fields: Mapping[str, str],
         *,
         required_scopes: tuple[str, ...],
-        outcome_ambiguous: bool = False,
+        ambiguous_action: str | None = None,
+        ambiguous_recovery: str = "Check Threads before retrying.",
     ) -> object:
         url = f"{self._base_url}/{path.lstrip('/')}"
         form_data = {**fields, "access_token": self._access_token}
@@ -291,26 +322,56 @@ class OfficialThreadsApi:
                 headers = response.headers
                 body = await self._read_bounded_body(response)
         except httpx.TimeoutException as exc:
-            if outcome_ambiguous:
-                raise _ambiguous_write_error("timed out") from exc
+            if ambiguous_action is not None:
+                raise _ambiguous_write_error(
+                    ambiguous_action,
+                    "timed out",
+                    ambiguous_recovery,
+                ) from exc
             raise NetworkError("The Threads request timed out.") from exc
         except httpx.NetworkError as exc:
-            if outcome_ambiguous:
-                raise _ambiguous_write_error("encountered a network error") from exc
+            if ambiguous_action is not None:
+                raise _ambiguous_write_error(
+                    ambiguous_action,
+                    "encountered a network error",
+                    ambiguous_recovery,
+                ) from exc
             raise NetworkError("The Threads request failed due to a network error.") from exc
         except httpx.RequestError as exc:
-            if outcome_ambiguous:
-                raise _ambiguous_write_error("could not be read") from exc
+            if ambiguous_action is not None:
+                raise _ambiguous_write_error(
+                    ambiguous_action,
+                    "could not be read",
+                    ambiguous_recovery,
+                ) from exc
             raise NetworkError("The Threads response could not be read.") from exc
+        except ValidationError as exc:
+            if ambiguous_action is not None:
+                raise _ambiguous_write_error(
+                    ambiguous_action,
+                    "returned an invalid response",
+                    ambiguous_recovery,
+                ) from exc
+            raise
 
-        if outcome_ambiguous and (status_code >= 500 or 300 <= status_code < 400):
-            raise _ambiguous_write_error(f"returned HTTP {status_code}")
+        if ambiguous_action is not None and (status_code >= 500 or 300 <= status_code < 400):
+            raise _ambiguous_write_error(
+                ambiguous_action,
+                f"returned HTTP {status_code}",
+                ambiguous_recovery,
+            )
         if status_code >= 400:
             raise self._api_error(status_code, headers, body, required_scopes)
 
         try:
             return json.loads(body)
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            if ambiguous_action is not None:
+                raise _ambiguous_write_error(
+                    ambiguous_action,
+                    "returned an invalid response",
+                    ambiguous_recovery,
+                ) from exc
             raise ValidationError("Threads returned an invalid response.") from exc
 
     async def _get_json(
@@ -397,13 +458,6 @@ def _normalize_base_url(base_url: str) -> str:
     return value
 
 
-def _validated_media_id(post_id: str) -> str:
-    value = post_id.strip()
-    if not value.isascii() or not value.isdigit():
-        raise ValidationError("The requested Threads media ID is invalid.")
-    return value
-
-
 def _parse_profile(payload: object) -> ThreadsProfile:
     if not isinstance(payload, dict):
         raise ValidationError("Threads returned an invalid profile response.")
@@ -481,10 +535,14 @@ def _required_numeric_response_id(payload: object) -> str:
     return identifier
 
 
-def _ambiguous_write_error(reason: str) -> AmbiguousWriteOutcomeError:
+def _ambiguous_write_error(
+    action: str,
+    reason: str,
+    recovery: str,
+) -> AmbiguousWriteOutcomeError:
     return AmbiguousWriteOutcomeError(
-        "Threads may have published the content, but the client did not receive confirmation "
-        f"because the request {reason}. Check your profile before retrying."
+        f"Threads may have {action}, but the client did not receive confirmation because "
+        f"the request {reason}. {recovery}"
     )
 
 

@@ -5,13 +5,20 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from thread_tui.api.errors import AmbiguousWriteOutcomeError, NetworkError, PermissionDeniedError
-from thread_tui.api.models import Page, PublishReceipt, ThreadsPost, ThreadsProfile
+from thread_tui.api.models import (
+    Page,
+    PublishReceipt,
+    RepostReceipt,
+    ThreadsPost,
+    ThreadsProfile,
+)
 from thread_tui.app import ThreadTuiApp
 from thread_tui.config.settings import Settings
 from thread_tui.services.timeline import ReadResult
 from thread_tui.tui.screens.composer import ComposerScreen
 from thread_tui.tui.screens.post_detail import PostDetailScreen
 from thread_tui.tui.screens.profile import ProfileScreen
+from thread_tui.tui.screens.repost import RepostScreen
 from thread_tui.tui.widgets import PostListView
 
 
@@ -37,6 +44,8 @@ class FakeService:
         self.reply_calls: list[tuple[str | None, bool]] = []
         self.publish_error: Exception | None = None
         self.publish_calls: list[tuple[str, str | None]] = []
+        self.repost_error: Exception | None = None
+        self.repost_calls: list[str] = []
         self.closed = False
 
     async def get_profile(self, *, refresh: bool = False) -> ReadResult[ThreadsProfile]:
@@ -91,6 +100,12 @@ class FakeService:
         if self.publish_error is not None:
             raise self.publish_error
         return PublishReceipt(media_id="901")
+
+    async def repost_post(self, post_id: str) -> RepostReceipt:
+        self.repost_calls.append(post_id)
+        if self.repost_error is not None:
+            raise self.repost_error
+        return RepostReceipt(repost_id="902")
 
     def clear_cache(self) -> None:
         return None
@@ -362,6 +377,97 @@ def test_ambiguous_publish_outcome_blocks_retry_and_is_not_success() -> None:
         assert "Do not retry" in status
         assert "published successfully" not in status
         assert screen.query_one("#composer-publish-button").display is False
+
+    run_app(service, scenario)
+
+
+def test_repost_requires_target_preview_and_explicit_confirmation() -> None:
+    service = FakeService()
+
+    async def scenario(pilot: Any) -> None:
+        await pilot.press("shift+r")
+        await pilot.pause()
+        screen = pilot.app.screen
+        assert isinstance(screen, RepostScreen)
+        screen.query_one("#repost-id-input").value = "111"
+        screen.query_one("#repost-preview-button").press()
+        await pilot.pause()
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert "First post" in str(screen.query_one("#repost-preview-body").render())
+        assert service.repost_calls == []
+
+        screen.query_one("#repost-confirm-button").press()
+        await pilot.pause()
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert service.repost_calls == ["111"]
+        assert "Reposted successfully" in str(screen.query_one("#repost-status").render())
+        assert "cannot undo" in str(screen.query_one("#repost-status").render())
+        assert screen.query_one("#repost-confirm-button").display is False
+        screen.query_one("#repost-close-button").press()
+        await pilot.pause()
+        assert "Reposted successfully" in str(pilot.app.query_one("#status-line").render())
+
+    run_app(service, scenario)
+
+
+def test_repost_invalid_media_id_is_rejected_before_preview_lookup() -> None:
+    service = FakeService()
+
+    async def scenario(pilot: Any) -> None:
+        await pilot.press("shift+r")
+        await pilot.pause()
+        screen = pilot.app.screen
+        assert isinstance(screen, RepostScreen)
+        screen.query_one("#repost-id-input").value = "../me"
+        await pilot.press("tab", "enter")
+        await pilot.pause()
+
+        assert "media ID is invalid" in str(screen.query_one("#repost-status").render())
+        assert service.repost_calls == []
+
+    run_app(service, scenario)
+
+
+def test_ambiguous_repost_outcome_blocks_retry() -> None:
+    service = FakeService()
+    service.repost_error = AmbiguousWriteOutcomeError(
+        "Check your Threads profile's Reposts tab before retrying."
+    )
+
+    async def scenario(pilot: Any) -> None:
+        await pilot.press("enter")
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause()
+        assert isinstance(pilot.app.screen, PostDetailScreen)
+        await pilot.press("shift+r")
+        await pilot.pause()
+        screen = pilot.app.screen
+        assert isinstance(screen, RepostScreen)
+        screen.query_one("#repost-id-input").value = "111"
+        screen.query_one("#repost-preview-button").press()
+        await pilot.pause()
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause()
+        screen.query_one("#repost-confirm-button").press()
+        await pilot.pause()
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause()
+
+        status = str(screen.query_one("#repost-status").render())
+        assert service.repost_calls == ["111"]
+        assert "Do not retry" in status
+        assert "Reposted successfully" not in status
+        assert screen.query_one("#repost-confirm-button").display is False
+        screen.query_one("#repost-close-button").press()
+        await pilot.pause()
+        assert isinstance(pilot.app.screen, PostDetailScreen)
+        assert (
+            "outcome unknown" in str(pilot.app.screen.query_one("#detail-status").render()).lower()
+        )
 
     run_app(service, scenario)
 

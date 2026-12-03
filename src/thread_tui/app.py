@@ -14,6 +14,7 @@ from thread_tui.tui.screens.composer import ComposerOutcome, ComposerScreen
 from thread_tui.tui.screens.help import HelpScreen
 from thread_tui.tui.screens.post_detail import PostDetailScreen
 from thread_tui.tui.screens.profile import ProfileScreen
+from thread_tui.tui.screens.repost import RepostOutcome, RepostScreen
 from thread_tui.tui.widgets import NavigationListView, PostListItem, PostListView
 
 
@@ -29,6 +30,7 @@ class ThreadTuiApp(App[None]):
         Binding("r", "refresh_home", "Refresh"),
         Binding("n", "load_more", "More", show=False),
         Binding("c", "compose", "Compose"),
+        Binding("shift+r", "repost", "Repost"),
     ]
 
     CSS = """
@@ -127,7 +129,7 @@ class ThreadTuiApp(App[None]):
             self.query_one("#account-note", Static).update("Not authenticated")
             self.query_one("#posts-state", Static).update(self._unauthenticated_message())
             self.query_one("#status-line", Static).update(
-                "Read-only phase: no network requests are made without an account."
+                "Unauthenticated: no network requests are made without an account."
             )
             self.query_one("#post-list", PostListView).display = False
             return
@@ -242,6 +244,34 @@ class ThreadTuiApp(App[None]):
             ComposerScreen(self.service, reply_to_id=reply_to_id),
             callback=self._composer_closed,
         )
+
+    def action_repost(self) -> None:
+        if self.service is None:
+            self.query_one("#status-line", Static).update(
+                "Reposting needs authentication. Run `thread-tui login` first."
+            )
+            return
+        self.push_screen(
+            RepostScreen(self.service),
+            callback=self._repost_closed,
+        )
+
+    def _repost_closed(self, outcome: RepostOutcome | None) -> None:
+        if outcome is RepostOutcome.REPOSTED:
+            message = "Reposted successfully. This app cannot undo the repost."
+        elif outcome is RepostOutcome.UNKNOWN:
+            message = (
+                "Repost outcome unknown. Check your Threads profile's Reposts tab before retrying."
+            )
+        else:
+            return
+
+        if isinstance(self.screen, PostDetailScreen):
+            self.screen.query_one("#detail-status", Static).update(message)
+        elif isinstance(self.screen, ProfileScreen):
+            self.screen.query_one("#profile-status", Static).update(message)
+        else:
+            self.query_one("#status-line", Static).update(message)
 
     def _composer_closed(self, outcome: ComposerOutcome | None) -> None:
         if outcome is None:

@@ -12,7 +12,13 @@ from thread_tui.api.errors import (
     RateLimitedError,
     ServerError,
 )
-from thread_tui.api.models import Page, PublishReceipt, ThreadsPost, ThreadsProfile
+from thread_tui.api.models import (
+    Page,
+    PublishReceipt,
+    RepostReceipt,
+    ThreadsPost,
+    ThreadsProfile,
+)
 from thread_tui.config.settings import Settings
 from thread_tui.services.cache import BoundedTTLCache, CacheEntry
 
@@ -60,6 +66,8 @@ class ThreadsService(ReadService, Protocol):
     async def publish_text_post(self, text: str) -> PublishReceipt: ...
 
     async def create_reply(self, text: str, reply_to_id: str) -> PublishReceipt: ...
+
+    async def repost_post(self, post_id: str) -> RepostReceipt: ...
 
 
 class TimelineService:
@@ -151,6 +159,15 @@ class TimelineService:
     async def create_reply(self, text: str, reply_to_id: str) -> PublishReceipt:
         try:
             receipt = await self._adapter.create_reply(text, reply_to_id)
+        except AmbiguousWriteOutcomeError:
+            self.clear_cache()
+            raise
+        self.clear_cache()
+        return receipt
+
+    async def repost_post(self, post_id: str) -> RepostReceipt:
+        try:
+            receipt = await self._adapter.repost_post(post_id)
         except AmbiguousWriteOutcomeError:
             self.clear_cache()
             raise

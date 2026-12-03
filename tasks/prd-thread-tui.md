@@ -245,11 +245,13 @@ Every story is intentionally narrow. Implement in order unless a dependency requ
 **Description:** As a user, I want to repost a supported post so that I can share it with my audience.
 
 **Acceptance Criteria:**
-- [ ] Repost is enabled only after verifying the current official API contract.
-- [ ] The UI confirms the target post before the action.
-- [ ] Success is shown only after API confirmation.
-- [ ] The UI does not claim an undo/unrepost capability unless a documented endpoint exists.
-- [ ] Tests cover success, permission denial, rate limit, and server error.
+- [x] Repost is enabled only after verifying the current official API contract.
+- [x] The UI confirms the target post before the action.
+- [x] Success is shown only after API confirmation.
+- [x] The UI does not claim an undo/unrepost capability unless a documented endpoint exists.
+- [x] Tests cover success, permission denial, rate limit, and server error.
+
+**Implementation note:** The user enters a numeric media ID because public post discovery is not implemented. The client fetches the post through the documented single-post endpoint and displays it for confirmation before sending the repost request.
 
 ### US-011: Delete my own post
 
@@ -456,7 +458,7 @@ This section is a **verification gate**, not a permanent assertion that every op
 | Media publishing | Full-scope target | Verify current media constraints and lifecycle |
 | Read replies | Full-scope target | Require documented endpoint and scope |
 | Create replies | Full-scope target | Verify endpoint and all required scopes |
-| Repost | Full-scope target | Verify endpoint and whether reversal exists |
+| Repost | Supported posts | Use documented endpoint and scopes; require target preview and explicit confirmation; do not claim an undocumented reversal |
 | Delete own posts | Full-scope target | Require documented delete scope |
 | Keyword search | Full-scope target | Require documented search permission and review status |
 | Public profile discovery | Full-scope target | Follow documented lookup semantics and restrictions |

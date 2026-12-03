@@ -19,3 +19,10 @@ def validate_text_post(text: str) -> int:
             f"Post text exceeds the {MAX_TEXT_POST_UTF8_BYTES}-byte Threads limit."
         )
     return size
+
+
+def validate_media_id(media_id: str) -> str:
+    value = media_id.strip()
+    if not value.isascii() or not value.isdigit():
+        raise ValidationError("The requested Threads media ID is invalid.")
+    return value

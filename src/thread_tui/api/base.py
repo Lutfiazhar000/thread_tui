@@ -4,7 +4,13 @@ from enum import StrEnum
 from typing import Protocol
 
 from thread_tui.api.errors import CapabilityNotSupported
-from thread_tui.api.models import Page, PublishReceipt, ThreadsPost, ThreadsProfile
+from thread_tui.api.models import (
+    Page,
+    PublishReceipt,
+    RepostReceipt,
+    ThreadsPost,
+    ThreadsProfile,
+)
 
 
 class CapabilityStatus(StrEnum):
@@ -50,6 +56,8 @@ class ThreadsApiAdapter(Protocol):
     async def publish_text_post(self, text: str) -> PublishReceipt: ...
 
     async def create_reply(self, text: str, reply_to_id: str) -> PublishReceipt: ...
+
+    async def repost_post(self, post_id: str) -> RepostReceipt: ...
 
     async def aclose(self) -> None: ...
 
@@ -134,6 +142,18 @@ CREATE_REPLY_CAPABILITY = CapabilitySpec(
         "Replying to arbitrary public posts is not enabled."
     ),
 )
+REPOST_CAPABILITY = CapabilitySpec(
+    name="repost",
+    endpoint="POST /{threads-media-id}/repost",
+    http_method="POST",
+    required_scopes=("threads_basic", "threads_content_publish"),
+    documentation_url="https://developers.facebook.com/documentation/threads/posts/reposts",
+    status=CapabilityStatus.IMPLEMENTED,
+    limitation=(
+        "Only posts retrievable through the authenticated app's API access can be reposted. "
+        "This client does not provide an undo action."
+    ),
+)
 VERIFIED_READ_CAPABILITIES: Mapping[str, CapabilitySpec] = {
     PROFILE_CAPABILITY.name: PROFILE_CAPABILITY,
     OWN_POSTS_CAPABILITY.name: OWN_POSTS_CAPABILITY,
@@ -143,6 +163,7 @@ VERIFIED_READ_CAPABILITIES: Mapping[str, CapabilitySpec] = {
 VERIFIED_WRITE_CAPABILITIES: Mapping[str, CapabilitySpec] = {
     TEXT_PUBLISH_CAPABILITY.name: TEXT_PUBLISH_CAPABILITY,
     CREATE_REPLY_CAPABILITY.name: CREATE_REPLY_CAPABILITY,
+    REPOST_CAPABILITY.name: REPOST_CAPABILITY,
 }
 
 

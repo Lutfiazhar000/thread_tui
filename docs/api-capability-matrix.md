@@ -1,9 +1,9 @@
 # Threads API capability matrix
 
-**Checked:** December 3, 2026  
+**Checked:** December 4, 2026
 **Authority:** Meta's official Threads API documentation linked in each row  
 **Scope policy:** Request `threads_basic` by default. Add optional permissions only after the user enables the related feature.  
-**Current implementation:** OAuth authorization URL, callback state validation, authorization-code exchange, OS credential storage, read-only profile/post/reply experience, text-only post publishing, and replies to the authenticated user's own top-level posts are implemented.
+**Current implementation:** OAuth authorization URL, callback state validation, authorization-code exchange, OS credential storage, read-only profile/post/reply experience, text-only post publishing, replies to the authenticated user's own top-level posts, and reposting API-accessible posts by numeric ID are implemented.
 
 Meta's overview says the API can display posts within an app solely to the person who created them. Consequently, the MVP's read experience is limited to the authorized user's own content unless a separate, documented discovery permission and access level explicitly applies.
 
@@ -20,7 +20,7 @@ Meta's overview says the API can display posts within an app solely to the perso
 | Read replies/conversation | `GET /{threads-media-id}/replies`; `GET /{threads-media-id}/conversation` | `threads_basic`, `threads_read_replies` | [Replies and conversations](https://developers.facebook.com/documentation/threads/retrieve-and-manage-replies/replies-and-conversations) | Top-level `GET /{threads-media-id}/replies` is implemented with `reverse=false` and API pagination. A missing `threads_read_replies` permission is shown explicitly instead of being treated as an empty result. Conversations are not implemented. |
 | Publish text post | `POST /me/threads`; `POST /me/threads_publish` | `threads_basic`, `threads_content_publish` | [Posts](https://developers.facebook.com/documentation/threads/posts) and [Publishing reference](https://developers.facebook.com/documentation/threads/reference/publishing) | Implemented for text-only posts. Validates the 500 UTF-8-byte limit, waits the documented ~30 seconds between container creation and publish, requires explicit preview/confirmation, and never retries an ambiguous publish. |
 | Create a reply | `POST /me/threads`; `POST /me/threads_publish` | `threads_basic`, `threads_content_publish`, `threads_manage_replies` for `reply_to_id` | [Create replies](https://developers.facebook.com/documentation/threads/retrieve-and-manage-replies/create-replies) | Implemented only for the authenticated user's own top-level posts. Arbitrary public posts and reply-to-reply are not enabled. |
-| Repost | `POST /{threads-media-id}/repost` | `threads_basic`, `threads_content_publish` | [Reposts](https://developers.facebook.com/documentation/threads/posts/reposts) | Verified, not implemented. No reversal operation is claimed by this PRD. |
+| Repost | `POST /{threads-media-id}/repost` | `threads_basic`, `threads_content_publish` | [Reposts](https://developers.facebook.com/documentation/threads/posts/reposts) | Implemented. The user enters a numeric media ID, the client retrieves and previews that exact post, and requires explicit confirmation. API access and app review can limit which posts are retrievable. An ambiguous response is never retried automatically. Meta documents no reversal endpoint, so the client offers no undo action. |
 | Delete own post | `DELETE /{threads-media-id}` | `threads_basic`, `threads_delete` | [Delete posts](https://developers.facebook.com/documentation/threads/posts/delete-posts) | Verified, not implemented. Only posts created by the authenticated user; 100 deletes per account per day. |
 | Search public posts | `GET /keyword_search` | `threads_basic`, `threads_keyword_search` | [Keyword search](https://developers.facebook.com/documentation/threads/keyword-search) | Verified, not implemented. Search permission and app review affect whether results include public posts. |
 | Discover public profile | `GET /profile_lookup?username=...` | `threads_basic`, `threads_profile_discovery` | [Threads profiles](https://developers.facebook.com/documentation/threads/threads-profiles) | Verified, not implemented. Exact username only; public profiles with at least 100 followers; standard access is restricted. |
@@ -40,6 +40,7 @@ Meta's overview says the API can display posts within an app solely to the perso
 - Long-lived token exchange is explicitly server-side in Meta's documentation and is not included in this desktop client.
 - Callback errors, token endpoint error bodies, token strings, and authorization codes are never included in user-facing exception text or logs.
 - Publishing requests use form bodies for tokens. A timeout, server error, or malformed success response during the final publish step is reported as an unknown outcome, never as success, and is never retried automatically.
+- Repost requests also keep the access token in the form body. A timeout, server error, malformed response, or missing repost ID is an unknown outcome; check your Threads profile's Reposts tab before retrying.
 
 ## Sources checked
 

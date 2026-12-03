@@ -11,7 +11,13 @@ from thread_tui.api.errors import (
     PermissionDeniedError,
     ServerError,
 )
-from thread_tui.api.models import Page, PublishReceipt, ThreadsPost, ThreadsProfile
+from thread_tui.api.models import (
+    Page,
+    PublishReceipt,
+    RepostReceipt,
+    ThreadsPost,
+    ThreadsProfile,
+)
 from thread_tui.config.settings import Settings
 from thread_tui.services.timeline import TimelineService
 
@@ -87,6 +93,12 @@ class FakeAdapter:
         if self.error is not None:
             raise self.error
         return PublishReceipt(media_id="444")
+
+    async def repost_post(self, post_id: str) -> RepostReceipt:
+        self.calls.append(("repost", post_id))
+        if self.error is not None:
+            raise self.error
+        return RepostReceipt(repost_id="555")
 
     async def aclose(self) -> None:
         self.closed = True
@@ -198,6 +210,35 @@ def test_ambiguous_publish_invalidates_read_cache_without_success_result() -> No
 
     with pytest.raises(AmbiguousWriteOutcomeError):
         _run(service.publish_text_post("Maybe published"))
+
+    adapter.error = None
+    refreshed = _run(service.get_posts())
+
+    assert refreshed.source == "live"
+    assert len([call for call in adapter.calls if call[0] == "posts"]) == 2
+
+
+def test_confirmed_repost_invalidates_read_cache() -> None:
+    adapter = FakeAdapter()
+    service = TimelineService(adapter, Settings(cache_ttl_seconds=300), clock=lambda: 0.0)
+    _run(service.get_posts())
+
+    receipt = _run(service.repost_post("123"))
+    refreshed = _run(service.get_posts())
+
+    assert receipt == RepostReceipt(repost_id="555")
+    assert refreshed.source == "live"
+    assert len([call for call in adapter.calls if call[0] == "posts"]) == 2
+
+
+def test_ambiguous_repost_invalidates_cache_without_success_result() -> None:
+    adapter = FakeAdapter()
+    service = TimelineService(adapter, Settings(cache_ttl_seconds=300), clock=lambda: 0.0)
+    _run(service.get_posts())
+    adapter.error = AmbiguousWriteOutcomeError("check Reposts tab")
+
+    with pytest.raises(AmbiguousWriteOutcomeError):
+        _run(service.repost_post("123"))
 
     adapter.error = None
     refreshed = _run(service.get_posts())

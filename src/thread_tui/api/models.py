@@ -42,3 +42,8 @@ class Page(Generic[ItemT]):
 @dataclass(frozen=True, slots=True)
 class PublishReceipt:
     media_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class RepostReceipt:
+    repost_id: str

@@ -57,6 +57,7 @@ class HelpScreen(ModalScreen[None]):
                     "  n             Load the next page of posts or replies\n"
                     "  c             Compose a text post\n"
                     "  a             Reply to your own top-level post\n"
+                    "  Shift+R       Repost by numeric media ID after preview\n"
                     "  p             Open your profile\n"
                     "  h             Return to My Threads\n"
                     "  ?             Open this help\n"
