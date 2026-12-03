@@ -19,6 +19,7 @@ class Credentials:
     user_id: str
     token_type: str = "bearer"
     expires_at: datetime | None = None
+    requested_scopes: tuple[str, ...] = ("threads_basic",)
 
     def __post_init__(self) -> None:
         if not self.access_token.strip():
@@ -29,6 +30,10 @@ class Credentials:
             raise ValueError("Only bearer access tokens are supported.")
         if self.expires_at is not None and self.expires_at.utcoffset() is None:
             raise ValueError("Credential expiry must be timezone-aware.")
+        if "threads_basic" not in self.requested_scopes:
+            raise ValueError("Requested scopes must include threads_basic.")
+        if len(set(self.requested_scopes)) != len(self.requested_scopes):
+            raise ValueError("Requested scopes must not contain duplicates.")
 
 
 class KeyringApi(Protocol):
@@ -67,6 +72,7 @@ class KeyringCredentialStore:
             "user_id": credentials.user_id,
             "token_type": credentials.token_type,
             "expires_at": credentials.expires_at.isoformat() if credentials.expires_at else None,
+            "requested_scopes": credentials.requested_scopes,
         }
         try:
             self._keyring.set_password(
@@ -90,11 +96,17 @@ class KeyringCredentialStore:
             if not isinstance(value, dict) or value.get("user_id") != user_id:
                 raise ValueError
             expires_at = value.get("expires_at")
+            requested_scopes = value.get("requested_scopes", ("threads_basic",))
+            if not isinstance(requested_scopes, list | tuple) or not all(
+                isinstance(scope, str) for scope in requested_scopes
+            ):
+                raise ValueError
             return Credentials(
                 access_token=_required_string(value, "access_token"),
                 user_id=_required_string(value, "user_id"),
                 token_type=_required_string(value, "token_type"),
                 expires_at=datetime.fromisoformat(expires_at) if expires_at else None,
+                requested_scopes=tuple(requested_scopes),
             )
         except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
             raise CredentialStoreError(

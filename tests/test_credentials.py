@@ -49,11 +49,16 @@ def test_keyring_store_round_trips_and_deletes_credentials(monkeypatch: pytest.M
         access_token="secret-token",
         user_id="123",
         expires_at=datetime(2026, 12, 3, tzinfo=UTC),
+        requested_scopes=("threads_basic", "threads_content_publish"),
     )
 
     store.save(credentials)
     stored_value = keyring_api.passwords[(store.SERVICE_NAME, "123")]
     assert json.loads(stored_value)["access_token"] == "secret-token"
+    assert json.loads(stored_value)["requested_scopes"] == [
+        "threads_basic",
+        "threads_content_publish",
+    ]
     assert store.load("123") == credentials
 
     store.delete("123")
@@ -94,3 +99,17 @@ def test_low_priority_keyring_backend_is_not_supported(monkeypatch: pytest.Monke
     )()
 
     assert not _is_supported_secure_backend(backend)
+
+
+def test_credentials_without_saved_scopes_remain_readable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    keyring_api = FakeKeyringApi()
+    store = KeyringCredentialStore(keyring_api)
+    keyring_api.passwords[(store.SERVICE_NAME, "123")] = json.dumps(
+        {"access_token": "old-token", "user_id": "123", "token_type": "bearer"}
+    )
+
+    credentials = store.load("123")
+
+    assert credentials is not None
+    assert credentials.requested_scopes == ("threads_basic",)

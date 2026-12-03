@@ -297,6 +297,7 @@ class ThreadsOAuthClient:
             user_id=str(user_id),
             token_type=token_type.lower(),
             expires_at=expires_at,
+            requested_scopes=self._config.scopes,
         )
 
 

@@ -6,8 +6,13 @@ from dataclasses import dataclass
 from typing import Generic, Literal, Protocol, TypeVar, cast
 
 from thread_tui.api.base import ThreadsApiAdapter
-from thread_tui.api.errors import NetworkError, RateLimitedError, ServerError
-from thread_tui.api.models import Page, ThreadsPost, ThreadsProfile
+from thread_tui.api.errors import (
+    AmbiguousWriteOutcomeError,
+    NetworkError,
+    RateLimitedError,
+    ServerError,
+)
+from thread_tui.api.models import Page, PublishReceipt, ThreadsPost, ThreadsProfile
 from thread_tui.config.settings import Settings
 from thread_tui.services.cache import BoundedTTLCache, CacheEntry
 
@@ -49,6 +54,12 @@ class ReadService(Protocol):
     def clear_cache(self) -> None: ...
 
     async def aclose(self) -> None: ...
+
+
+class ThreadsService(ReadService, Protocol):
+    async def publish_text_post(self, text: str) -> PublishReceipt: ...
+
+    async def create_reply(self, text: str, reply_to_id: str) -> PublishReceipt: ...
 
 
 class TimelineService:
@@ -127,6 +138,24 @@ class TimelineService:
             fetch,
             refresh=refresh,
         )
+
+    async def publish_text_post(self, text: str) -> PublishReceipt:
+        try:
+            receipt = await self._adapter.publish_text_post(text)
+        except AmbiguousWriteOutcomeError:
+            self.clear_cache()
+            raise
+        self.clear_cache()
+        return receipt
+
+    async def create_reply(self, text: str, reply_to_id: str) -> PublishReceipt:
+        try:
+            receipt = await self._adapter.create_reply(text, reply_to_id)
+        except AmbiguousWriteOutcomeError:
+            self.clear_cache()
+            raise
+        self.clear_cache()
+        return receipt
 
     def clear_cache(self) -> None:
         if self._cache is not None:

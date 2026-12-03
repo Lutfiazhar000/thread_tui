@@ -1,8 +1,8 @@
 # thread_tui
 
-A keyboard-first Threads terminal client for Windows and Linux. The project foundation, **Phase 2: API contract and authentication**, and **Phase 3: read-only experience** are implemented.
+A keyboard-first Threads terminal client for Windows and Linux. The project foundation, **Phase 2: API contract and authentication**, **Phase 3: read-only experience**, and **Phase 4: text publishing and replies** are implemented.
 
-The current release can authorize an account, show the authenticated profile, list the account's own posts with pagination, open a post, and read its top-level replies. It does not publish, reply, delete, search, or download media yet. Every feature will be added only after its endpoint, permissions, and behavior are verified against Meta's official documentation.
+The current release can authorize an account, show the authenticated profile, list the account's own posts with pagination, open a post, read top-level replies, publish text posts, and reply to the authenticated user's own top-level posts. It does not publish media, reply to arbitrary public posts, delete, search, or download media. Every feature will be added only after its endpoint, permissions, and behavior are verified against Meta's official documentation.
 
 See the [API capability matrix](docs/api-capability-matrix.md) for verified endpoints and current implementation status, the [architecture notes](docs/architecture.md) for the layer boundaries, and [security notes](docs/security.md) before configuring OAuth.
 
@@ -51,10 +51,10 @@ Then run:
 thread-tui login
 ```
 
-The command prints an authorization URL, opens it in the default browser when possible, and asks you to paste the complete callback URL. Input is hidden. Only the requested permissions are shown and requested: `threads_basic` by default. Add `threads_read_replies` to read replies:
+The command prints an authorization URL, opens it in the default browser when possible, and asks you to paste the complete callback URL. Input is hidden. Only the requested permissions are shown and requested: `threads_basic` by default. To enable publishing and replies, request the additional verified permissions, then authorize again:
 
 ```shell
-THREAD_TUI_SCOPES=threads_basic,threads_read_replies
+THREAD_TUI_SCOPES=threads_basic,threads_read_replies,threads_content_publish,threads_manage_replies
 ```
 
 The access token is stored in the OS credential store. The non-secret active user ID is stored in the platform configuration directory (`account.json`). Set `THREAD_TUI_USER_ID` to select a stored account explicitly.
@@ -84,6 +84,8 @@ Without a saved account, the app explains that `thread-tui login` is required an
 | `Esc` | Back / close help |
 | `r` | Refresh the current view |
 | `n` | Load the next page of posts or replies |
+| `c` | Compose a text post |
+| `a` | Reply to your own top-level post |
 | `p` | Open your profile |
 | `h` | Return to My Threads |
 | `?` | Open keyboard help |
@@ -121,13 +123,17 @@ OAuth environment variables:
 
 Secrets do not belong in the TOML file. See [security notes](docs/security.md) for supported credential stores and setup limits.
 
-## Read-only behavior
+## Read and write behavior
 
 - Posts and replies use API-provided cursors; the client never invents cursors.
 - Lists request only documented fields and never download media files.
 - Reads are cached with a TTL, entry limit, and approximate byte limit. Cached and stale data are labelled in the status line.
 - Network, authentication, permission, rate-limit, malformed-response, and server errors are shown as distinct states.
 - Replies are requested through the documented top-level replies endpoint. A missing `threads_read_replies` permission is reported explicitly.
+- The composer validates the Threads text limit and requires a preview followed by a separate confirmation before publishing.
+- Text posts and replies use Meta's two-step container/publish flow. The UI indicates the processing wait; a lost final response is reported as unknown and is never retried automatically.
+- Reply actions are limited to the authenticated user's own top-level posts. The app preflights the scopes requested during login and reports when reauthorization is needed.
+- A confirmed post or reply clears the read cache; check the app for the result rather than treating an unconfirmed request as successful.
 - Remote post text, usernames, topics, and URLs are sanitized before rendering to prevent terminal control-sequence injection.
 
 ## Checks
@@ -141,7 +147,7 @@ python -m mypy
 
 ## Current limitations
 
-- Read-only: composing, replying, deleting, reposting, searching, media publishing, insights, and moderation are not implemented.
+- Media publishing, replies to arbitrary public posts, deleting, reposting, search, insights, and moderation are not implemented.
 - The app reads only the authenticated app-scoped user's profile, posts, and the replies visible through the documented replies endpoint.
 - The short-lived token expires after about one hour and must be renewed with `thread-tui login`; long-lived token exchange is not implemented.
 - Media previews, notifications, direct messages, likes, bookmarks, and follow actions are not promised by the API contract and are not implemented.

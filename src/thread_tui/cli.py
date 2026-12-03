@@ -22,7 +22,7 @@ from thread_tui.auth.oauth import (
     ThreadsOAuthClient,
 )
 from thread_tui.config.settings import Settings, SettingsError, load_settings
-from thread_tui.services.timeline import ReadService, TimelineService
+from thread_tui.services.timeline import ThreadsService, TimelineService
 from thread_tui.utils.logging import setup_logging
 
 
@@ -67,7 +67,7 @@ def run(config_path: Path | None) -> int:
     return 0
 
 
-def build_service(settings: Settings) -> tuple[ReadService | None, str | None]:
+def build_service(settings: Settings) -> tuple[ThreadsService | None, str | None]:
     try:
         user_id = load_active_user_id()
     except AccountStateError as exc:
@@ -88,6 +88,7 @@ def build_service(settings: Settings) -> tuple[ReadService | None, str | None]:
     adapter = OfficialThreadsApi(
         credentials.access_token,
         base_url=settings.api_base_url,
+        requested_scopes=credentials.requested_scopes,
     )
     return TimelineService(adapter, settings), None
 
@@ -141,5 +142,5 @@ def login() -> int:
             "The access token expires at "
             f"{credentials.expires_at.astimezone(UTC):%Y-%m-%d %H:%M UTC}."
         )
-    print("Run `thread-tui` to start the read-only client.")
+    print("Run `thread-tui` to start the Threads client.")
     return 0

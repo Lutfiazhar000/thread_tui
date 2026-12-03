@@ -4,11 +4,12 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from thread_tui.api.errors import NetworkError, PermissionDeniedError
-from thread_tui.api.models import Page, ThreadsPost, ThreadsProfile
+from thread_tui.api.errors import AmbiguousWriteOutcomeError, NetworkError, PermissionDeniedError
+from thread_tui.api.models import Page, PublishReceipt, ThreadsPost, ThreadsProfile
 from thread_tui.app import ThreadTuiApp
 from thread_tui.config.settings import Settings
 from thread_tui.services.timeline import ReadResult
+from thread_tui.tui.screens.composer import ComposerScreen
 from thread_tui.tui.screens.post_detail import PostDetailScreen
 from thread_tui.tui.screens.profile import ProfileScreen
 from thread_tui.tui.widgets import PostListView
@@ -34,6 +35,8 @@ class FakeService:
         self.posts_page: Page[ThreadsPost] | None = None
         self.post_calls: list[tuple[str | None, bool]] = []
         self.reply_calls: list[tuple[str | None, bool]] = []
+        self.publish_error: Exception | None = None
+        self.publish_calls: list[tuple[str, str | None]] = []
         self.closed = False
 
     async def get_profile(self, *, refresh: bool = False) -> ReadResult[ThreadsProfile]:
@@ -61,6 +64,8 @@ class FakeService:
         refresh: bool = False,
     ) -> ReadResult[ThreadsPost]:
         posts = {post.post_id: post for post in (POST_ONE, POST_TWO, REPLY_ONE)}
+        if self.posts_page is not None:
+            posts.update({post.post_id: post for post in self.posts_page.items})
         return ReadResult(posts.get(post_id, POST_ONE), "live")
 
     async def get_replies(
@@ -74,6 +79,18 @@ class FakeService:
         if self.replies_error is not None:
             raise self.replies_error
         return ReadResult(Page((REPLY_ONE, REPLY_TWO), None), "live")
+
+    async def publish_text_post(self, text: str) -> PublishReceipt:
+        self.publish_calls.append((text, None))
+        if self.publish_error is not None:
+            raise self.publish_error
+        return PublishReceipt(media_id="900")
+
+    async def create_reply(self, text: str, reply_to_id: str) -> PublishReceipt:
+        self.publish_calls.append((text, reply_to_id))
+        if self.publish_error is not None:
+            raise self.publish_error
+        return PublishReceipt(media_id="901")
 
     def clear_cache(self) -> None:
         return None
@@ -237,6 +254,116 @@ def test_service_is_closed_when_the_app_exits() -> None:
 
     asyncio.run(runner())
     assert service.closed
+
+
+def test_composer_requires_preview_and_explicit_confirmation() -> None:
+    service = FakeService()
+
+    async def scenario(pilot: Any) -> None:
+        await pilot.press("c")
+        await pilot.pause()
+        screen = pilot.app.screen
+        assert isinstance(screen, ComposerScreen)
+        screen.query_one("#composer-text").insert("A draft, not yet published.")
+        await pilot.pause()
+        await pilot.press("tab", "enter")
+        await pilot.pause()
+
+        assert "A draft, not yet published." in str(screen.query_one("#composer-preview").render())
+        assert service.publish_calls == []
+
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not isinstance(pilot.app.screen, ComposerScreen)
+        assert service.publish_calls == []
+
+    run_app(service, scenario)
+
+
+def test_post_publishes_only_after_preview_and_confirmation() -> None:
+    service = FakeService()
+
+    async def scenario(pilot: Any) -> None:
+        await pilot.press("c")
+        await pilot.pause()
+        screen = pilot.app.screen
+        assert isinstance(screen, ComposerScreen)
+        screen.query_one("#composer-text").insert("Confirmed post.")
+        await pilot.pause()
+        await pilot.press("tab", "enter")
+        await pilot.pause()
+        await pilot.press("tab", "enter")
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert service.publish_calls == [("Confirmed post.", None)]
+        assert "published successfully" in str(screen.query_one("#composer-status").render())
+        assert screen.query_one("#composer-publish-button").display is False
+
+    run_app(service, scenario)
+
+
+def test_reply_composer_targets_only_a_own_top_level_post() -> None:
+    service = FakeService()
+    own_root = ThreadsPost(
+        post_id="777",
+        text="My own post",
+        username="user",
+        timestamp=None,
+        media_type="TEXT_POST",
+    )
+    service.posts_page = Page((own_root,), None)
+
+    async def scenario(pilot: Any) -> None:
+        await pilot.press("enter")
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause()
+        detail = pilot.app.screen
+        assert isinstance(detail, PostDetailScreen)
+        await pilot.press("a")
+        await pilot.pause()
+        composer = pilot.app.screen
+        assert isinstance(composer, ComposerScreen)
+        composer.query_one("#composer-text").insert("A reply.")
+        await pilot.pause()
+        await pilot.press("tab", "enter")
+        await pilot.pause()
+        await pilot.press("tab", "enter")
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert service.publish_calls == [("A reply.", "777")]
+        assert "Reply published successfully" in str(
+            composer.query_one("#composer-status").render()
+        )
+
+    run_app(service, scenario)
+
+
+def test_ambiguous_publish_outcome_blocks_retry_and_is_not_success() -> None:
+    service = FakeService()
+    service.publish_error = AmbiguousWriteOutcomeError("check Threads before retrying")
+
+    async def scenario(pilot: Any) -> None:
+        await pilot.press("c")
+        await pilot.pause()
+        screen = pilot.app.screen
+        assert isinstance(screen, ComposerScreen)
+        screen.query_one("#composer-text").insert("Maybe published.")
+        await pilot.pause()
+        await pilot.press("tab", "enter")
+        await pilot.pause()
+        await pilot.press("tab", "enter")
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert service.publish_calls == [("Maybe published.", None)]
+        status = str(screen.query_one("#composer-status").render())
+        assert "Do not retry" in status
+        assert "published successfully" not in status
+        assert screen.query_one("#composer-publish-button").display is False
+
+    run_app(service, scenario)
 
 
 def test_authenticated_layout_and_detail_handle_a_narrow_terminal() -> None:

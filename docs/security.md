@@ -9,6 +9,8 @@ Configure a Meta app with the Threads use case and register the exact redirect U
 - `THREAD_TUI_REDIRECT_URI` — exact registered redirect URI. HTTPS is required except for a loopback HTTP address used during local development.
 - `THREAD_TUI_SCOPES` — optional comma-separated scopes. Defaults to `threads_basic`; request no additional permissions unless a user-enabled feature requires them.
 
+For text publishing, request `threads_content_publish`. For replies to your own top-level posts, request both `threads_content_publish` and `threads_manage_replies`. After changing scopes, run `thread-tui login` again; the locally stored requested-scope list is used to avoid sending writes that were never requested.
+
 Do not put the app secret or access token in TOML, command-line arguments, source files, screenshots, issue reports, or commits. The app secret is still exposed to the local process when provided in an environment variable. Use a developer-owned app for local development; never ship its secret inside a binary.
 
 Meta's long-lived-token exchange requires the app secret and is documented as server-side only. This desktop client does not implement that exchange.
@@ -25,9 +27,11 @@ Short-lived tokens expire after about one hour. Long-lived token exchange is not
 
 `thread-tui login` builds the authorization URL, opens it in the browser, and reads the callback URL with hidden terminal input. Each authorization attempt uses a cryptographically random, in-memory state value with a ten-minute lifetime. The callback must match the configured redirect URI, include the matching state exactly once, and contain a single authorization code. State is consumed after successful validation. Callback codes and token endpoint response bodies are not logged or echoed.
 
-## Read-only rendering
+## Terminal rendering and publishing
 
 Post text, usernames, topic tags, permalinks, and error text are treated as untrusted. Terminal control characters and bidirectional overrides are stripped, and remote text is rendered as Rich `Text` objects rather than markup strings. Media files are not downloaded in list or detail views.
+
+The composer displays the exact draft and requires a separate confirmation before sending. API tokens are sent in the form body for publishing and are not written to logs. A timeout or server error during the final publish step is treated as an unknown outcome: the app does not retry and asks the user to check Threads first.
 
 ## Cache
 

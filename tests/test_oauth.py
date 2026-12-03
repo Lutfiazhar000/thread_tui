@@ -45,11 +45,13 @@ def make_client(
     handler: httpx.MockTransport | None = None,
     state_store: OAuthStateStore | None = None,
     credential_store: MemoryCredentialStore | None = None,
+    scopes: tuple[str, ...] = ("threads_basic",),
     clock=lambda: datetime(2026, 12, 3, tzinfo=UTC),
 ) -> tuple[ThreadsOAuthClient, httpx.Client | None, MemoryCredentialStore]:
     config = OAuthConfig(
         client_id="123456789",
         redirect_uri="https://example.test/oauth/callback",
+        scopes=scopes,
     )
     store = credential_store or MemoryCredentialStore()
     transport = httpx.Client(transport=handler) if handler is not None else None
@@ -107,6 +109,22 @@ def test_environment_config_does_not_read_secret_from_toml() -> None:
     assert config.scopes == ("threads_basic",)
     with pytest.raises(OAuthConfigurationError, match="THREAD_TUI_CLIENT_SECRET"):
         OAuthClientSecret.from_environment({})
+
+
+def test_oauth_config_persists_only_requested_permissions() -> None:
+    config = OAuthConfig.from_environment(
+        {
+            "THREAD_TUI_CLIENT_ID": "123",
+            "THREAD_TUI_REDIRECT_URI": "https://example.test/callback",
+            "THREAD_TUI_SCOPES": ("threads_basic,threads_content_publish,threads_manage_replies"),
+        }
+    )
+
+    assert config.scopes == (
+        "threads_basic",
+        "threads_content_publish",
+        "threads_manage_replies",
+    )
 
 
 def test_oauth_callback_state_is_single_use_and_expires() -> None:
@@ -186,7 +204,10 @@ def test_token_exchange_uses_official_multipart_fields_and_stores_token() -> Non
             },
         )
 
-    client, transport, store = make_client(handler=httpx.MockTransport(handler))
+    client, transport, store = make_client(
+        handler=httpx.MockTransport(handler),
+        scopes=("threads_basic", "threads_content_publish", "threads_manage_replies"),
+    )
     try:
         state = parse_qs(urlsplit(client.build_authorization_url()).query)["state"][0]
         credentials = client.complete_authorization(
@@ -202,6 +223,11 @@ def test_token_exchange_uses_official_multipart_fields_and_stores_token() -> Non
             assert f'name="{field}"' in body
         assert credentials.user_id == "987654"
         assert credentials.expires_at == datetime(2026, 12, 3, 1, tzinfo=UTC)
+        assert credentials.requested_scopes == (
+            "threads_basic",
+            "threads_content_publish",
+            "threads_manage_replies",
+        )
         assert store.credentials == credentials
         assert "THQVJ-secret" not in repr(credentials)
     finally:

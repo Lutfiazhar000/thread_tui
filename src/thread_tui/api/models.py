@@ -37,3 +37,8 @@ class ThreadsPost:
 class Page(Generic[ItemT]):
     items: tuple[ItemT, ...]
     next_cursor: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PublishReceipt:
+    media_id: str

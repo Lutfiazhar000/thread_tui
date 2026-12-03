@@ -3,7 +3,7 @@
 **Checked:** December 3, 2026  
 **Authority:** Meta's official Threads API documentation linked in each row  
 **Scope policy:** Request `threads_basic` by default. Add optional permissions only after the user enables the related feature.  
-**Current implementation:** OAuth authorization URL, callback state validation, authorization-code exchange, OS credential storage, and the read-only profile/post/reply experience are implemented. Post composition and every other write operation remain unimplemented.
+**Current implementation:** OAuth authorization URL, callback state validation, authorization-code exchange, OS credential storage, read-only profile/post/reply experience, text-only post publishing, and replies to the authenticated user's own top-level posts are implemented.
 
 Meta's overview says the API can display posts within an app solely to the person who created them. Consequently, the MVP's read experience is limited to the authorized user's own content unless a separate, documented discovery permission and access level explicitly applies.
 
@@ -18,8 +18,8 @@ Meta's overview says the API can display posts within an app solely to the perso
 | Read a single post | `GET /{threads-media-id}` | `threads_basic` | [Retrieve user posts](https://developers.facebook.com/documentation/threads/retrieve-and-discover-posts/retrieve-posts) | Implemented. Retrieval visibility depends on the app's access level and post/account eligibility. Media files are never downloaded. |
 | Read user's replies | `GET /me/replies` | `threads_basic`, `threads_read_replies` | [Retrieve user replies](https://developers.facebook.com/documentation/threads/retrieve-and-manage-replies/retrieve-replies) | Verified, not implemented. Paginated and subject to fields and visibility returned by the API. |
 | Read replies/conversation | `GET /{threads-media-id}/replies`; `GET /{threads-media-id}/conversation` | `threads_basic`, `threads_read_replies` | [Replies and conversations](https://developers.facebook.com/documentation/threads/retrieve-and-manage-replies/replies-and-conversations) | Top-level `GET /{threads-media-id}/replies` is implemented with `reverse=false` and API pagination. A missing `threads_read_replies` permission is shown explicitly instead of being treated as an empty result. Conversations are not implemented. |
-| Publish text/media post | `POST /{threads-user-id}/threads`; `POST /{threads-user-id}/threads_publish` | `threads_basic`, `threads_content_publish` | [Create posts](https://developers.facebook.com/documentation/threads/create-posts) | Verified, not implemented. Media publishing has additional format, hosting, container, and processing requirements. |
-| Create a reply | `POST /me/threads`; `POST /{threads-user-id}/threads_publish` | `threads_basic`, `threads_content_publish`, `threads_manage_replies` for `reply_to_id` | [Create replies](https://developers.facebook.com/documentation/threads/retrieve-and-manage-replies/create-replies) | Verified, not implemented. The user must own the root post or have `threads_keyword_search` or `threads_manage_mentions`. |
+| Publish text post | `POST /me/threads`; `POST /me/threads_publish` | `threads_basic`, `threads_content_publish` | [Posts](https://developers.facebook.com/documentation/threads/posts) and [Publishing reference](https://developers.facebook.com/documentation/threads/reference/publishing) | Implemented for text-only posts. Validates the 500 UTF-8-byte limit, waits the documented ~30 seconds between container creation and publish, requires explicit preview/confirmation, and never retries an ambiguous publish. |
+| Create a reply | `POST /me/threads`; `POST /me/threads_publish` | `threads_basic`, `threads_content_publish`, `threads_manage_replies` for `reply_to_id` | [Create replies](https://developers.facebook.com/documentation/threads/retrieve-and-manage-replies/create-replies) | Implemented only for the authenticated user's own top-level posts. Arbitrary public posts and reply-to-reply are not enabled. |
 | Repost | `POST /{threads-media-id}/repost` | `threads_basic`, `threads_content_publish` | [Reposts](https://developers.facebook.com/documentation/threads/posts/reposts) | Verified, not implemented. No reversal operation is claimed by this PRD. |
 | Delete own post | `DELETE /{threads-media-id}` | `threads_basic`, `threads_delete` | [Delete posts](https://developers.facebook.com/documentation/threads/posts/delete-posts) | Verified, not implemented. Only posts created by the authenticated user; 100 deletes per account per day. |
 | Search public posts | `GET /keyword_search` | `threads_basic`, `threads_keyword_search` | [Keyword search](https://developers.facebook.com/documentation/threads/keyword-search) | Verified, not implemented. Search permission and app review affect whether results include public posts. |
@@ -34,10 +34,12 @@ Meta's overview says the API can display posts within an app solely to the perso
 - The client generates a cryptographically random state value, validates the callback URI and state, expires pending state after ten minutes, and consumes state once.
 - Authorization codes are one-use and valid for one hour per Meta documentation. They are held in memory only and are not logged.
 - The OAuth code exchange follows Meta's documented multipart form request. The client secret is read from `THREAD_TUI_CLIENT_SECRET`; it is not accepted from TOML and must not be committed or bundled into a binary.
+- Requested OAuth scopes are stored with the keyring credential so write operations can fail before network activity when the required permissions were not requested.
 - User access tokens are stored in the OS credential store only. Windows Credential Locker and Linux Secret Service/KWallet are accepted; unsupported or fail-backend keyrings are rejected. There is no plaintext fallback.
 - The app secret is still sensitive even when provided via environment. Use a developer-owned Meta app for local development and do not distribute its secret.
 - Long-lived token exchange is explicitly server-side in Meta's documentation and is not included in this desktop client.
 - Callback errors, token endpoint error bodies, token strings, and authorization codes are never included in user-facing exception text or logs.
+- Publishing requests use form bodies for tokens. A timeout, server error, or malformed success response during the final publish step is reported as an unknown outcome, never as success, and is never retried automatically.
 
 ## Sources checked
 

@@ -55,15 +55,16 @@ class HelpScreen(ModalScreen[None]):
                     "Actions\n"
                     "  r             Refresh the current view\n"
                     "  n             Load the next page of posts or replies\n"
+                    "  c             Compose a text post\n"
+                    "  a             Reply to your own top-level post\n"
                     "  p             Open your profile\n"
                     "  h             Return to My Threads\n"
                     "  ?             Open this help\n"
                     "  q             Quit from the main view\n"
                     "\n"
                     "Not available\n"
-                    "  Composing, replying, deleting, search, and other write actions are\n"
-                    "  not part of this read-only phase. They will be enabled only when the\n"
-                    "  official Threads API support and permissions are implemented."
+                    "  Media posts, replies to arbitrary public posts, deleting, search,\n"
+                    "  and other unsupported write actions are not implemented."
                 )
             yield Button("Close", id="close-help", variant="primary")
 

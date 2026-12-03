@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
 from textual.screen import Screen
-from textual.widgets import Footer, ListView, Static
+from textual.widgets import Button, Footer, ListView, Static
 
 from thread_tui.api.errors import PermissionDeniedError, ThreadsApiError
 from thread_tui.api.models import Page, ThreadsPost
@@ -26,6 +28,7 @@ class PostDetailScreen(Screen[None]):
         Binding("p", "app.show_profile", "Profile"),
         Binding("h", "app.show_home", "Home"),
         Binding("?", "app.show_help", "Help"),
+        Binding("a", "reply", "Reply", show=False),
     ]
 
     CSS = """
@@ -66,10 +69,19 @@ class PostDetailScreen(Screen[None]):
     }
     """
 
-    def __init__(self, service: ReadService, post: ThreadsPost) -> None:
+    def __init__(
+        self,
+        service: ReadService,
+        post: ThreadsPost,
+        *,
+        on_reply: Callable[[str], None] | None = None,
+        can_reply: bool = False,
+    ) -> None:
         super().__init__()
         self._service = service
         self._post = post
+        self._on_reply = on_reply
+        self._can_reply = can_reply
         self._next_cursor: str | None = None
         self._reply_ids: set[str] = set()
         self._loading = False
@@ -81,6 +93,8 @@ class PostDetailScreen(Screen[None]):
             yield Static("Loading post…", id="detail-status")
             with VerticalScroll(id="detail-scroll"):
                 yield Static(format_post_body(self._post), id="detail-body")
+            if self._can_reply:
+                yield Button("Reply to this post", id="reply-button", variant="primary")
             yield Static("Replies", id="replies-heading", classes="section-heading")
             yield Static("Loading replies…", id="replies-status")
             yield PostListView(id="reply-list")
@@ -92,6 +106,14 @@ class PostDetailScreen(Screen[None]):
     def action_refresh(self) -> None:
         self.run_worker(self._load(refresh=True), exclusive=True, group="detail")
 
+    def action_reply(self) -> None:
+        if self._can_reply and self._on_reply is not None:
+            self._on_reply(self._post.post_id)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "reply-button":
+            self.action_reply()
+
     def action_load_more(self) -> None:
         if self._loading or self._replies_unavailable or self._next_cursor is None:
             return
@@ -102,7 +124,13 @@ class PostDetailScreen(Screen[None]):
             return
         item = event.item
         if isinstance(item, ReplyListItem):
-            self.app.push_screen(PostDetailScreen(self._service, item.reply))
+            self.app.push_screen(
+                PostDetailScreen(
+                    self._service,
+                    item.reply,
+                    on_reply=self._on_reply,
+                )
+            )
 
     async def _load(self, *, refresh: bool) -> None:
         self._loading = True

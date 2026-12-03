@@ -5,8 +5,13 @@ from collections.abc import Mapping
 import pytest
 
 from thread_tui.api.base import CapabilitySpec
-from thread_tui.api.errors import NetworkError, PermissionDeniedError, ServerError
-from thread_tui.api.models import Page, ThreadsPost, ThreadsProfile
+from thread_tui.api.errors import (
+    AmbiguousWriteOutcomeError,
+    NetworkError,
+    PermissionDeniedError,
+    ServerError,
+)
+from thread_tui.api.models import Page, PublishReceipt, ThreadsPost, ThreadsProfile
 from thread_tui.config.settings import Settings
 from thread_tui.services.timeline import TimelineService
 
@@ -70,6 +75,18 @@ class FakeAdapter:
         if self.error is not None:
             raise self.error
         return Page(items=(REPLY,), next_cursor=None)
+
+    async def publish_text_post(self, text: str) -> PublishReceipt:
+        self.calls.append(("publish", text))
+        if self.error is not None:
+            raise self.error
+        return PublishReceipt(media_id="333")
+
+    async def create_reply(self, text: str, reply_to_id: str) -> PublishReceipt:
+        self.calls.append(("create_reply", (text, reply_to_id)))
+        if self.error is not None:
+            raise self.error
+        return PublishReceipt(media_id="444")
 
     async def aclose(self) -> None:
         self.closed = True
@@ -158,6 +175,35 @@ def test_clear_cache_forces_a_live_read() -> None:
 
     assert result.source == "live"
     assert len(adapter.calls) == 2
+
+
+def test_confirmed_publish_invalidates_read_cache() -> None:
+    adapter = FakeAdapter()
+    service = TimelineService(adapter, Settings(cache_ttl_seconds=300), clock=lambda: 0.0)
+    _run(service.get_posts())
+
+    receipt = _run(service.publish_text_post("Published"))
+    refreshed = _run(service.get_posts())
+
+    assert receipt == PublishReceipt(media_id="333")
+    assert refreshed.source == "live"
+    assert len([call for call in adapter.calls if call[0] == "posts"]) == 2
+
+
+def test_ambiguous_publish_invalidates_read_cache_without_success_result() -> None:
+    adapter = FakeAdapter()
+    service = TimelineService(adapter, Settings(cache_ttl_seconds=300), clock=lambda: 0.0)
+    _run(service.get_posts())
+    adapter.error = AmbiguousWriteOutcomeError("check Threads")
+
+    with pytest.raises(AmbiguousWriteOutcomeError):
+        _run(service.publish_text_post("Maybe published"))
+
+    adapter.error = None
+    refreshed = _run(service.get_posts())
+
+    assert refreshed.source == "live"
+    assert len([call for call in adapter.calls if call[0] == "posts"]) == 2
 
 
 def test_configured_page_size_and_cursor_are_passed_to_adapter() -> None:

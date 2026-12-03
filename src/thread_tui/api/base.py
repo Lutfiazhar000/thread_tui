@@ -4,7 +4,7 @@ from enum import StrEnum
 from typing import Protocol
 
 from thread_tui.api.errors import CapabilityNotSupported
-from thread_tui.api.models import Page, ThreadsPost, ThreadsProfile
+from thread_tui.api.models import Page, PublishReceipt, ThreadsPost, ThreadsProfile
 
 
 class CapabilityStatus(StrEnum):
@@ -46,6 +46,10 @@ class ThreadsApiAdapter(Protocol):
         after: str | None = None,
         limit: int = 20,
     ) -> Page[ThreadsPost]: ...
+
+    async def publish_text_post(self, text: str) -> PublishReceipt: ...
+
+    async def create_reply(self, text: str, reply_to_id: str) -> PublishReceipt: ...
 
     async def aclose(self) -> None: ...
 
@@ -103,11 +107,42 @@ REPLIES_CAPABILITY = CapabilitySpec(
         "and reply visibility depends on the app access level."
     ),
 )
+TEXT_PUBLISH_CAPABILITY = CapabilitySpec(
+    name="text_publish",
+    endpoint="POST /{threads-user-id}/threads and POST /{threads-user-id}/threads_publish",
+    http_method="POST",
+    required_scopes=("threads_basic", "threads_content_publish"),
+    documentation_url="https://developers.facebook.com/documentation/threads/posts",
+    status=CapabilityStatus.IMPLEMENTED,
+    limitation=(
+        "Text-only posts up to 500 UTF-8 bytes. Media, link attachments, polls, and other "
+        "publishing options are not implemented."
+    ),
+)
+CREATE_REPLY_CAPABILITY = CapabilitySpec(
+    name="create_reply",
+    endpoint="POST /{threads-user-id}/threads and POST /{threads-user-id}/threads_publish",
+    http_method="POST",
+    required_scopes=("threads_basic", "threads_content_publish", "threads_manage_replies"),
+    documentation_url=(
+        "https://developers.facebook.com/documentation/threads/"
+        "retrieve-and-manage-replies/create-replies"
+    ),
+    status=CapabilityStatus.IMPLEMENTED,
+    limitation=(
+        "Replies are offered only on the authenticated user's own top-level posts. "
+        "Replying to arbitrary public posts is not enabled."
+    ),
+)
 VERIFIED_READ_CAPABILITIES: Mapping[str, CapabilitySpec] = {
     PROFILE_CAPABILITY.name: PROFILE_CAPABILITY,
     OWN_POSTS_CAPABILITY.name: OWN_POSTS_CAPABILITY,
     POST_DETAIL_CAPABILITY.name: POST_DETAIL_CAPABILITY,
     REPLIES_CAPABILITY.name: REPLIES_CAPABILITY,
+}
+VERIFIED_WRITE_CAPABILITIES: Mapping[str, CapabilitySpec] = {
+    TEXT_PUBLISH_CAPABILITY.name: TEXT_PUBLISH_CAPABILITY,
+    CREATE_REPLY_CAPABILITY.name: CREATE_REPLY_CAPABILITY,
 }
 
 

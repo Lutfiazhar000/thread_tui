@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from typing import Final
@@ -11,13 +12,16 @@ from urllib.parse import urlsplit
 import httpx
 
 from thread_tui.api.base import (
+    CREATE_REPLY_CAPABILITY,
     OWN_POSTS_CAPABILITY,
     POST_DETAIL_CAPABILITY,
     PROFILE_CAPABILITY,
     REPLIES_CAPABILITY,
+    TEXT_PUBLISH_CAPABILITY,
     CapabilitySpec,
 )
 from thread_tui.api.errors import (
+    AmbiguousWriteOutcomeError,
     AuthenticationError,
     NetworkError,
     PermissionDeniedError,
@@ -25,11 +29,13 @@ from thread_tui.api.errors import (
     ServerError,
     ValidationError,
 )
-from thread_tui.api.models import Page, ThreadsPost, ThreadsProfile
+from thread_tui.api.models import Page, PublishReceipt, ThreadsPost, ThreadsProfile
+from thread_tui.api.validation import validate_text_post
 
 DEFAULT_API_BASE_URL: Final = "https://graph.threads.com/v1.0"
 MAX_RESPONSE_BYTES: Final = 2 * 1024 * 1024
 DEFAULT_TIMEOUT: Final = httpx.Timeout(10.0, connect=5.0)
+TEXT_CONTAINER_PROCESSING_SECONDS: Final = 30
 
 PROFILE_FIELDS: Final = (
     "id",
@@ -79,16 +85,18 @@ _TRACE_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 class OfficialThreadsApi:
-    """Read-only adapter for the documented Threads Graph API endpoints."""
+    """Adapter for the documented read and text-publishing Threads Graph API endpoints."""
 
     def __init__(
         self,
         access_token: str,
         *,
         base_url: str = DEFAULT_API_BASE_URL,
+        requested_scopes: tuple[str, ...] = ("threads_basic",),
         http_client: httpx.AsyncClient | None = None,
         max_response_bytes: int = MAX_RESPONSE_BYTES,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         token = access_token.strip()
         if not token:
@@ -97,8 +105,12 @@ class OfficialThreadsApi:
             raise ValueError("max_response_bytes must be positive.")
         self._access_token = token
         self._base_url = _normalize_base_url(base_url)
+        if "threads_basic" not in requested_scopes:
+            raise ValueError("requested_scopes must include threads_basic.")
+        self._requested_scopes = frozenset(requested_scopes)
         self._max_response_bytes = max_response_bytes
         self._clock = clock
+        self._sleep = sleep
         self._client = http_client or httpx.AsyncClient(
             timeout=DEFAULT_TIMEOUT,
             follow_redirects=False,
@@ -112,6 +124,8 @@ class OfficialThreadsApi:
             OWN_POSTS_CAPABILITY.name: OWN_POSTS_CAPABILITY,
             POST_DETAIL_CAPABILITY.name: POST_DETAIL_CAPABILITY,
             REPLIES_CAPABILITY.name: REPLIES_CAPABILITY,
+            TEXT_PUBLISH_CAPABILITY.name: TEXT_PUBLISH_CAPABILITY,
+            CREATE_REPLY_CAPABILITY.name: CREATE_REPLY_CAPABILITY,
         }
 
     async def aclose(self) -> None:
@@ -178,6 +192,126 @@ class OfficialThreadsApi:
             required_scopes=REPLIES_CAPABILITY.required_scopes,
         )
         return _parse_post_page(payload)
+
+    async def publish_text_post(self, text: str) -> PublishReceipt:
+        validate_text_post(text)
+        required_scopes = TEXT_PUBLISH_CAPABILITY.required_scopes
+        self._require_requested_scopes(required_scopes)
+        container_id = await self._create_text_container(text, required_scopes)
+        await self._sleep(TEXT_CONTAINER_PROCESSING_SECONDS)
+        return await self._publish_container(container_id, required_scopes)
+
+    async def create_reply(self, text: str, reply_to_id: str) -> PublishReceipt:
+        validate_text_post(text)
+        validated_reply_id = _validated_media_id(reply_to_id)
+        required_scopes = CREATE_REPLY_CAPABILITY.required_scopes
+        self._require_requested_scopes(required_scopes)
+        container_id = await self._post_form(
+            "me/threads",
+            {
+                "media_type": "TEXT",
+                "text": text,
+                "reply_to_id": validated_reply_id,
+            },
+            required_scopes=required_scopes,
+        )
+        await self._sleep(TEXT_CONTAINER_PROCESSING_SECONDS)
+        return await self._publish_container(container_id, required_scopes)
+
+    async def _create_text_container(self, text: str, scopes: tuple[str, ...]) -> str:
+        return await self._post_form(
+            "me/threads",
+            {"media_type": "TEXT", "text": text},
+            required_scopes=scopes,
+        )
+
+    async def _publish_container(
+        self,
+        container_id: str,
+        required_scopes: tuple[str, ...],
+    ) -> PublishReceipt:
+        try:
+            payload = await self._post_json(
+                "me/threads_publish",
+                {"creation_id": container_id},
+                required_scopes=required_scopes,
+                outcome_ambiguous=True,
+            )
+        except ValidationError as exc:
+            raise AmbiguousWriteOutcomeError(
+                "Threads may have published the content but returned an invalid response. "
+                "Check your profile before retrying."
+            ) from exc
+        try:
+            media_id = _required_numeric_response_id(payload)
+        except ValidationError as exc:
+            raise AmbiguousWriteOutcomeError(
+                "Threads may have published the content but did not confirm its ID. "
+                "Check your profile before retrying."
+            ) from exc
+        return PublishReceipt(media_id=media_id)
+
+    def _require_requested_scopes(self, required_scopes: tuple[str, ...]) -> None:
+        missing = tuple(scope for scope in required_scopes if scope not in self._requested_scopes)
+        if missing:
+            scopes = ",".join(required_scopes)
+            raise PermissionDeniedError(
+                "The current login did not request the required permission(s): "
+                f"{', '.join(missing)}. Set THREAD_TUI_SCOPES={scopes} and run "
+                "`thread-tui login` again."
+            )
+
+    async def _post_form(
+        self,
+        path: str,
+        fields: Mapping[str, str],
+        *,
+        required_scopes: tuple[str, ...],
+    ) -> str:
+        payload = await self._post_json(
+            path,
+            fields,
+            required_scopes=required_scopes,
+        )
+        return _required_numeric_response_id(payload)
+
+    async def _post_json(
+        self,
+        path: str,
+        fields: Mapping[str, str],
+        *,
+        required_scopes: tuple[str, ...],
+        outcome_ambiguous: bool = False,
+    ) -> object:
+        url = f"{self._base_url}/{path.lstrip('/')}"
+        form_data = {**fields, "access_token": self._access_token}
+        try:
+            async with self._client.stream("POST", url, data=form_data) as response:
+                status_code = response.status_code
+                headers = response.headers
+                body = await self._read_bounded_body(response)
+        except httpx.TimeoutException as exc:
+            if outcome_ambiguous:
+                raise _ambiguous_write_error("timed out") from exc
+            raise NetworkError("The Threads request timed out.") from exc
+        except httpx.NetworkError as exc:
+            if outcome_ambiguous:
+                raise _ambiguous_write_error("encountered a network error") from exc
+            raise NetworkError("The Threads request failed due to a network error.") from exc
+        except httpx.RequestError as exc:
+            if outcome_ambiguous:
+                raise _ambiguous_write_error("could not be read") from exc
+            raise NetworkError("The Threads response could not be read.") from exc
+
+        if outcome_ambiguous and (status_code >= 500 or 300 <= status_code < 400):
+            raise _ambiguous_write_error(f"returned HTTP {status_code}")
+        if status_code >= 400:
+            raise self._api_error(status_code, headers, body, required_scopes)
+
+        try:
+            return json.loads(body)
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise ValidationError("Threads returned an invalid response.") from exc
 
     async def _get_json(
         self,
@@ -333,6 +467,25 @@ def _required_id(payload: Mapping[str, object], key: str) -> str:
     if isinstance(value, str) and value.strip():
         return value.strip()
     raise ValidationError("Threads returned an invalid ID.")
+
+
+def _required_numeric_response_id(payload: object) -> str:
+    if not isinstance(payload, dict):
+        raise ValidationError("Threads returned an invalid ID response.")
+    value = payload.get("id")
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        raise ValidationError("Threads returned an invalid ID.")
+    identifier = str(value)
+    if not identifier.isascii() or not identifier.isdigit():
+        raise ValidationError("Threads returned an invalid ID.")
+    return identifier
+
+
+def _ambiguous_write_error(reason: str) -> AmbiguousWriteOutcomeError:
+    return AmbiguousWriteOutcomeError(
+        "Threads may have published the content, but the client did not receive confirmation "
+        f"because the request {reason}. Check your profile before retrying."
+    )
 
 
 def _optional_id(payload: Mapping[str, object], key: str) -> str | None:

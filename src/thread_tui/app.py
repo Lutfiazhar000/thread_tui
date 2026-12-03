@@ -8,8 +8,9 @@ from textual.widgets import Footer, Header, Label, ListItem, ListView, Static
 from thread_tui.api.errors import ThreadsApiError
 from thread_tui.api.models import ThreadsPost
 from thread_tui.config.settings import Settings
-from thread_tui.services.timeline import ReadService
+from thread_tui.services.timeline import ThreadsService
 from thread_tui.tui.formatting import describe_error, source_label
+from thread_tui.tui.screens.composer import ComposerOutcome, ComposerScreen
 from thread_tui.tui.screens.help import HelpScreen
 from thread_tui.tui.screens.post_detail import PostDetailScreen
 from thread_tui.tui.screens.profile import ProfileScreen
@@ -27,6 +28,7 @@ class ThreadTuiApp(App[None]):
         Binding("h", "show_home", "Home"),
         Binding("r", "refresh_home", "Refresh"),
         Binding("n", "load_more", "More", show=False),
+        Binding("c", "compose", "Compose"),
     ]
 
     CSS = """
@@ -89,7 +91,7 @@ class ThreadTuiApp(App[None]):
     def __init__(
         self,
         settings: Settings,
-        service: ReadService | None = None,
+        service: ThreadsService | None = None,
         connection_note: str | None = None,
     ) -> None:
         super().__init__()
@@ -219,6 +221,45 @@ class ThreadTuiApp(App[None]):
             return
         self._load_posts(reset=True, refresh=True)
 
+    def action_compose(self) -> None:
+        if self.service is None:
+            self.query_one("#status-line", Static).update(
+                "Posting needs authentication. Run `thread-tui login` first."
+            )
+            return
+        self.push_screen(
+            ComposerScreen(self.service),
+            callback=self._composer_closed,
+        )
+
+    def open_reply_composer(self, reply_to_id: str) -> None:
+        if self.service is None:
+            self.query_one("#status-line", Static).update(
+                "Replying needs authentication. Run `thread-tui login` first."
+            )
+            return
+        self.push_screen(
+            ComposerScreen(self.service, reply_to_id=reply_to_id),
+            callback=self._composer_closed,
+        )
+
+    def _composer_closed(self, outcome: ComposerOutcome | None) -> None:
+        if outcome is None:
+            return
+        if outcome is ComposerOutcome.POST_PUBLISHED:
+            self._load_posts(reset=True, refresh=True)
+        elif outcome is ComposerOutcome.REPLY_PUBLISHED:
+            if isinstance(self.screen, PostDetailScreen):
+                self.screen.action_refresh()
+            else:
+                self._load_posts(reset=True, refresh=True)
+        elif outcome is ComposerOutcome.UNKNOWN:
+            message = "Publish outcome unknown. Press r to check Threads before retrying."
+            if isinstance(self.screen, PostDetailScreen):
+                self.screen.query_one("#replies-status", Static).update(message)
+            else:
+                self.query_one("#status-line", Static).update(message)
+
     def action_load_more(self) -> None:
         if self.service is None or self._loading:
             return
@@ -263,7 +304,17 @@ class ThreadTuiApp(App[None]):
             return
         if event.list_view.id == "post-list" and isinstance(event.item, PostListItem):
             if self.service is not None:
-                self.push_screen(PostDetailScreen(self.service, event.item.post))
+                self.push_screen(
+                    PostDetailScreen(
+                        self.service,
+                        event.item.post,
+                        on_reply=self.open_reply_composer,
+                        can_reply=(
+                            event.item.post.media_type is not None
+                            and event.item.post.media_type != "REPOST_FACADE"
+                        ),
+                    )
+                )
 
     async def on_unmount(self) -> None:
         if self.service is not None:

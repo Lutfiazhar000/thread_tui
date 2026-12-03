@@ -6,7 +6,7 @@
 TUI screens/widgets (src/thread_tui/tui, app.py)
         |
         v
-Read service (src/thread_tui/services/timeline.py)
+Timeline service (src/thread_tui/services/timeline.py)
         |
         +--> bounded cache (src/thread_tui/services/cache.py)
         |
@@ -43,17 +43,27 @@ Pagination cursors come only from the API response (`paging.cursors.after`). The
 never synthesizes cursors and does not prefetch pages. Home and post detail keep their own
 cursor and append results on explicit `n` presses.
 
+## Write flow
+
+- The composer validates text, then shows a preview and requires a separate publish confirmation.
+- Text posts and replies use the documented create-container and publish endpoints.
+- Reply actions are offered only for the authenticated user's own top-level posts.
+- A confirmed write invalidates the read cache. A write with an unknown outcome also invalidates it,
+  but is never retried automatically.
+- If the publish response is lost or cannot confirm a media ID, the UI reports an ambiguous
+  outcome and tells the user to check Threads before retrying.
+
 ## API safety
 
-- Every request is a documented `GET` operation.
+- Every endpoint and permission is verified against the official Threads API documentation.
 - The adapter bounds response size, sets connect/read timeouts, validates required IDs, and
   maps errors to typed exceptions.
-- Access tokens are attached as the documented `access_token` query parameter and are never
-  included in exception text or TUI output.
+- Access tokens are sent in the request body for publishing and are never included in exception
+  text or TUI output.
 - Remote text is sanitized and rendered as Rich `Text`, not markup.
 
 ## Extension rule
 
-Write operations, search, media, insights, and moderation must be added as separate
-capabilities with a verified endpoint, scopes, fixtures, adapter tests, service tests, and
-TUI tests. Do not add private or undocumented endpoints.
+Additional write operations, search, media, insights, and moderation must be added as separate
+capabilities with a verified endpoint, scopes, fixtures, adapter tests, service tests, and TUI
+tests. Do not add private or undocumented endpoints.
