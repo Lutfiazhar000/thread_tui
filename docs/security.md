@@ -9,7 +9,7 @@ Configure a Meta app with the Threads use case and register the exact redirect U
 - `THREAD_TUI_REDIRECT_URI` — exact registered redirect URI. HTTPS is required except for a loopback HTTP address used during local development.
 - `THREAD_TUI_SCOPES` — optional comma-separated scopes. Defaults to `threads_basic`; request no additional permissions unless a user-enabled feature requires them.
 
-For text publishing and reposts, request `threads_content_publish`. For replies to your own top-level posts, request both `threads_content_publish` and `threads_manage_replies`. For deleting eligible own posts, request `threads_delete`. After changing scopes, run `thread-tui login` again; the locally stored requested-scope list is used to avoid sending writes that were never requested.
+Request only scopes needed by enabled features: `threads_content_publish` for text/media publishing, reposts, and replies; `threads_manage_replies` for replies and moderation; `threads_delete` for deletions; `threads_keyword_search` for search; `threads_profile_discovery` for public profile discovery; and `threads_manage_insights` for insights. Reading replies also requires `threads_read_replies`. After changing scopes, run `thread-tui login` again; the locally stored requested-scope list is used to prevent sending a request for a scope that was never requested.
 
 Do not put the app secret or access token in TOML, command-line arguments, source files, screenshots, issue reports, or commits. The app secret is still exposed to the local process when provided in an environment variable. Use a developer-owned app for local development; never ship its secret inside a binary.
 
@@ -31,7 +31,11 @@ Short-lived tokens expire after about one hour. Long-lived token exchange is not
 
 Post text, usernames, topic tags, permalinks, and error text are treated as untrusted. Terminal control characters and bidirectional overrides are stripped, and remote text is rendered as Rich `Text` objects rather than markup strings. Media files are not downloaded in list or detail views.
 
-The composer displays the exact draft and requires a separate confirmation before sending. Reposting requires a live lookup and preview of the target post followed by explicit confirmation. Deleting shows the post text and ID and requires a separate destructive confirmation. POST write tokens are sent in form bodies; the documented DELETE endpoint uses an `access_token` request parameter. The app does not log request URLs or token values. A timeout or server error during publishing, reposting, or deleting is treated as an unknown outcome; the app does not retry and asks the user to verify in Threads first. No repost undo action is provided because no reversal endpoint is documented.
+The composers display the exact draft and require review and confirmation before sending. Reposting requires a live lookup and preview of the target post. Deleting and reply moderation require explicit confirmation. POST write tokens are sent in form bodies; the documented DELETE endpoint uses an `access_token` request parameter. The app does not log request URLs or token values. Media URLs are submitted to Meta, are not fetched by this client, and are not written to logs. A timeout or server error during publishing, reposting, deleting, or moderation is treated as an unknown outcome; the app does not retry and asks the user to verify in Threads first. No repost undo action is provided because no reversal endpoint is documented.
+
+## Diagnostics export
+
+`thread-tui diagnostics` is user-initiated and exports only app/Python/OS version information. An optional `--error` description is scrubbed for recognized credential assignments, URLs, quoted strings, and named content fields. The command does not read logs, inspect account content, or transmit the report. Because arbitrary free-form text may contain information the sanitizer cannot recognize, review the report before sharing it. File export uses create-only mode and refuses to overwrite an existing path.
 
 ## Cache
 

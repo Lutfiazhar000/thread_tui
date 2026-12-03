@@ -16,7 +16,12 @@ from thread_tui.api.errors import (
     ThreadsApiError,
     ValidationError,
 )
-from thread_tui.api.models import ThreadsPost, ThreadsProfile
+from thread_tui.api.models import (
+    ThreadsInsight,
+    ThreadsPost,
+    ThreadsProfile,
+    ThreadsPublicProfile,
+)
 from thread_tui.services.timeline import ReadResult
 
 _MAX_DISPLAY_TEXT = 240
@@ -130,6 +135,55 @@ def format_profile_body(profile: ThreadsProfile) -> Text:
         sanitize_text(profile.biography) if profile.biography else "(no biography returned)",
         style="" if profile.biography else "dim italic",
     )
+    return body
+
+
+def format_public_profile_body(profile: ThreadsPublicProfile) -> Text:
+    body = Text()
+    body.append(f"@{sanitize_text(profile.username)}", style="bold")
+    if profile.name:
+        body.append(f"  ({sanitize_text(profile.name)})", style="dim")
+    body.append("\n")
+    if profile.is_verified is not None:
+        body.append(f"Verified: {'yes' if profile.is_verified else 'no'}\n", style="dim")
+    for label, value in (
+        ("Followers", profile.follower_count),
+        ("Likes in past 7 days", profile.likes_count),
+        ("Replies in past 7 days", profile.replies_count),
+        ("Quotes in past 7 days", profile.quotes_count),
+        ("Reposts in past 7 days", profile.reposts_count),
+        ("Views in past 7 days", profile.views_count),
+    ):
+        if value is not None:
+            body.append(f"{label}: {value}\n", style="dim")
+    body.append("\n")
+    body.append(
+        sanitize_text(profile.biography) if profile.biography else "(no biography returned)",
+        style="" if profile.biography else "dim italic",
+    )
+    return body
+
+
+def format_insights_body(insights: tuple[ThreadsInsight, ...]) -> Text:
+    body = Text()
+    rendered = 0
+    for insight in insights:
+        if not insight.values:
+            continue
+        label = sanitize_text(insight.name)
+        if insight.period:
+            label = f"{label} ({sanitize_text(insight.period)})"
+        body.append(f"{label}: ", style="bold")
+        rendered_values: list[str] = []
+        for value in insight.values:
+            rendered_value = str(value.value)
+            if value.end_time is not None:
+                rendered_value += f" through {format_timestamp(value.end_time)}"
+            rendered_values.append(rendered_value)
+        body.append(", ".join(rendered_values) + "\n")
+        rendered += 1
+    if not rendered:
+        body.append("No insights were returned. Missing metrics are not shown as zero.")
     return body
 
 

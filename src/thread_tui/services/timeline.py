@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from asyncio import Event
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Generic, Literal, Protocol, TypeVar, cast
@@ -14,11 +15,15 @@ from thread_tui.api.errors import (
 )
 from thread_tui.api.models import (
     DeleteReceipt,
+    MediaAsset,
+    ModerationReceipt,
     Page,
     PublishReceipt,
     RepostReceipt,
+    ThreadsInsight,
     ThreadsPost,
     ThreadsProfile,
+    ThreadsPublicProfile,
 )
 from thread_tui.config.settings import Settings
 from thread_tui.services.cache import BoundedTTLCache, CacheEntry
@@ -71,6 +76,75 @@ class ThreadsService(ReadService, Protocol):
     async def repost_post(self, post_id: str) -> RepostReceipt: ...
 
     async def delete_post(self, post_id: str) -> DeleteReceipt: ...
+
+    async def search_posts(
+        self,
+        query: str,
+        *,
+        search_type: str = "TOP",
+        search_mode: str = "KEYWORD",
+        media_type: str | None = None,
+        cursor: str | None = None,
+        refresh: bool = False,
+    ) -> ReadResult[Page[ThreadsPost]]: ...
+
+    async def lookup_public_profile(
+        self,
+        username: str,
+        *,
+        refresh: bool = False,
+    ) -> ReadResult[ThreadsPublicProfile]: ...
+
+    async def get_public_profile_posts(
+        self,
+        username: str,
+        *,
+        cursor: str | None = None,
+        refresh: bool = False,
+    ) -> ReadResult[Page[ThreadsPost]]: ...
+
+    async def publish_media_post(
+        self,
+        text: str,
+        assets: tuple[MediaAsset, ...],
+        *,
+        cancel_event: Event | None = None,
+    ) -> PublishReceipt: ...
+
+    async def get_media_insights(
+        self,
+        post_id: str,
+        *,
+        refresh: bool = False,
+    ) -> ReadResult[tuple[ThreadsInsight, ...]]: ...
+
+    async def get_account_insights(
+        self,
+        *,
+        refresh: bool = False,
+    ) -> ReadResult[tuple[ThreadsInsight, ...]]: ...
+
+    async def set_reply_hidden(
+        self,
+        reply_id: str,
+        *,
+        hidden: bool,
+    ) -> ModerationReceipt: ...
+
+    async def get_pending_replies(
+        self,
+        post_id: str,
+        *,
+        cursor: str | None = None,
+        refresh: bool = False,
+    ) -> ReadResult[Page[ThreadsPost]]: ...
+
+    async def moderate_pending_reply(
+        self,
+        reply_id: str,
+        *,
+        approve: bool,
+    ) -> ModerationReceipt: ...
 
 
 class TimelineService:
@@ -150,6 +224,105 @@ class TimelineService:
             refresh=refresh,
         )
 
+    async def search_posts(
+        self,
+        query: str,
+        *,
+        search_type: str = "TOP",
+        search_mode: str = "KEYWORD",
+        media_type: str | None = None,
+        cursor: str | None = None,
+        refresh: bool = False,
+    ) -> ReadResult[Page[ThreadsPost]]:
+        async def fetch() -> Page[ThreadsPost]:
+            return await self._adapter.search_posts(
+                query,
+                search_type=search_type,
+                search_mode=search_mode,
+                media_type=media_type,
+                after=cursor,
+                limit=self._settings.page_size,
+            )
+
+        return await self._read(
+            ("search", query, search_type, search_mode, media_type or "", cursor or ""),
+            fetch,
+            refresh=refresh,
+        )
+
+    async def lookup_public_profile(
+        self,
+        username: str,
+        *,
+        refresh: bool = False,
+    ) -> ReadResult[ThreadsPublicProfile]:
+        async def fetch() -> ThreadsPublicProfile:
+            return await self._adapter.lookup_public_profile(username)
+
+        return await self._read(("public_profile", username), fetch, refresh=refresh)
+
+    async def get_public_profile_posts(
+        self,
+        username: str,
+        *,
+        cursor: str | None = None,
+        refresh: bool = False,
+    ) -> ReadResult[Page[ThreadsPost]]:
+        async def fetch() -> Page[ThreadsPost]:
+            return await self._adapter.get_public_profile_posts(
+                username,
+                after=cursor,
+                limit=self._settings.page_size,
+            )
+
+        return await self._read(
+            ("public_posts", username, cursor or ""),
+            fetch,
+            refresh=refresh,
+        )
+
+    async def get_media_insights(
+        self,
+        post_id: str,
+        *,
+        refresh: bool = False,
+    ) -> ReadResult[tuple[ThreadsInsight, ...]]:
+        async def fetch() -> tuple[ThreadsInsight, ...]:
+            return await self._adapter.get_media_insights(post_id)
+
+        return await self._read(("media_insights", post_id), fetch, refresh=refresh)
+
+    async def get_account_insights(
+        self,
+        *,
+        refresh: bool = False,
+    ) -> ReadResult[tuple[ThreadsInsight, ...]]:
+        return await self._read(
+            ("account_insights",),
+            self._adapter.get_account_insights,
+            refresh=refresh,
+        )
+
+    async def get_pending_replies(
+        self,
+        post_id: str,
+        *,
+        cursor: str | None = None,
+        refresh: bool = False,
+    ) -> ReadResult[Page[ThreadsPost]]:
+        async def fetch() -> Page[ThreadsPost]:
+            return await self._adapter.get_pending_replies(
+                post_id,
+                after=cursor,
+                limit=self._settings.page_size,
+            )
+
+        return await self._read(
+            ("pending_replies", post_id, cursor or ""),
+            fetch,
+            refresh=refresh,
+        )
+
     async def publish_text_post(self, text: str) -> PublishReceipt:
         try:
             receipt = await self._adapter.publish_text_post(text)
@@ -180,6 +353,53 @@ class TimelineService:
     async def delete_post(self, post_id: str) -> DeleteReceipt:
         try:
             receipt = await self._adapter.delete_post(post_id)
+        except AmbiguousWriteOutcomeError:
+            self.clear_cache()
+            raise
+        self.clear_cache()
+        return receipt
+
+    async def publish_media_post(
+        self,
+        text: str,
+        assets: tuple[MediaAsset, ...],
+        *,
+        cancel_event: Event | None = None,
+    ) -> PublishReceipt:
+        try:
+            receipt = await self._adapter.publish_media_post(
+                text,
+                assets,
+                cancel_event=cancel_event,
+            )
+        except AmbiguousWriteOutcomeError:
+            self.clear_cache()
+            raise
+        self.clear_cache()
+        return receipt
+
+    async def set_reply_hidden(
+        self,
+        reply_id: str,
+        *,
+        hidden: bool,
+    ) -> ModerationReceipt:
+        try:
+            receipt = await self._adapter.set_reply_hidden(reply_id, hidden=hidden)
+        except AmbiguousWriteOutcomeError:
+            self.clear_cache()
+            raise
+        self.clear_cache()
+        return receipt
+
+    async def moderate_pending_reply(
+        self,
+        reply_id: str,
+        *,
+        approve: bool,
+    ) -> ModerationReceipt:
+        try:
+            receipt = await self._adapter.moderate_pending_reply(reply_id, approve=approve)
         except AmbiguousWriteOutcomeError:
             self.clear_cache()
             raise

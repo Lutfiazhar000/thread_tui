@@ -11,10 +11,17 @@ from thread_tui.config.settings import Settings
 from thread_tui.services.timeline import ThreadsService
 from thread_tui.tui.formatting import describe_error, source_label
 from thread_tui.tui.screens.composer import ComposerOutcome, ComposerScreen
+from thread_tui.tui.screens.discovery import PublicProfileScreen
 from thread_tui.tui.screens.help import HelpScreen
+from thread_tui.tui.screens.insights import InsightsScreen
+from thread_tui.tui.screens.media_composer import (
+    MediaComposerOutcome,
+    MediaComposerScreen,
+)
 from thread_tui.tui.screens.post_detail import PostDetailScreen
 from thread_tui.tui.screens.profile import ProfileScreen
 from thread_tui.tui.screens.repost import RepostOutcome, RepostScreen
+from thread_tui.tui.screens.search import SearchScreen
 from thread_tui.tui.widgets import NavigationListView, PostListItem, PostListView
 
 
@@ -22,6 +29,7 @@ class ThreadTuiApp(App[None]):
     TITLE = "thread_tui"
     SUB_TITLE = "Threads terminal client"
     BINDINGS = [
+        Binding("ctrl+c", "interrupt", "Quit", priority=True),
         Binding("?", "show_help", "Help"),
         Binding("q", "request_quit", "Quit"),
         Binding("escape", "go_back", "Back", show=False),
@@ -30,6 +38,10 @@ class ThreadTuiApp(App[None]):
         Binding("r", "refresh_home", "Refresh"),
         Binding("n", "load_more", "More", show=False),
         Binding("c", "compose", "Compose"),
+        Binding("m", "media_compose", "Media"),
+        Binding("s", "search", "Search"),
+        Binding("u", "discover", "Discover"),
+        Binding("i", "insights", "Insights"),
         Binding("shift+r", "repost", "Repost"),
     ]
 
@@ -53,7 +65,7 @@ class ThreadTuiApp(App[None]):
 
     #navigation-items {
         height: auto;
-        max-height: 6;
+        max-height: 10;
         background: $surface;
     }
 
@@ -113,6 +125,9 @@ class ThreadTuiApp(App[None]):
                 yield NavigationListView(
                     ListItem(Label("My Threads"), id="nav-home"),
                     ListItem(Label("Profile"), id="nav-profile"),
+                    ListItem(Label("Search"), id="nav-search"),
+                    ListItem(Label("Discover"), id="nav-discover"),
+                    ListItem(Label("Insights"), id="nav-insights"),
                     id="navigation-items",
                 )
                 yield Static("", id="account-note")
@@ -234,6 +249,53 @@ class ThreadTuiApp(App[None]):
             callback=self._composer_closed,
         )
 
+    def action_media_compose(self) -> None:
+        if self.service is None:
+            self.query_one("#status-line", Static).update(
+                "Media publishing needs authentication. Run `thread-tui login` first."
+            )
+            return
+        self.push_screen(
+            MediaComposerScreen(self.service),
+            callback=self._media_composer_closed,
+        )
+
+    def action_search(self) -> None:
+        if self.service is None:
+            self.query_one("#status-line", Static).update(
+                "Search needs authentication. Run `thread-tui login` first."
+            )
+            return
+        self.push_screen(SearchScreen(self.service, self._open_discovered_post))
+
+    def action_discover(self) -> None:
+        if self.service is None:
+            self.query_one("#status-line", Static).update(
+                "Profile discovery needs authentication. Run `thread-tui login` first."
+            )
+            return
+        self.push_screen(PublicProfileScreen(self.service, self._open_discovered_post))
+
+    def action_insights(self) -> None:
+        if self.service is None:
+            self.query_one("#status-line", Static).update(
+                "Insights need authentication. Run `thread-tui login` first."
+            )
+            return
+        self.push_screen(InsightsScreen(self.service))
+
+    def _open_discovered_post(self, post: ThreadsPost) -> None:
+        if self.service is not None:
+            self.push_screen(PostDetailScreen(self.service, post))
+
+    def _media_composer_closed(self, outcome: MediaComposerOutcome | None) -> None:
+        if outcome is MediaComposerOutcome.POST_PUBLISHED:
+            self._load_posts(reset=True, refresh=True)
+        elif outcome is MediaComposerOutcome.UNKNOWN:
+            self.query_one("#status-line", Static).update(
+                "Media publish outcome unknown. Check Threads before retrying."
+            )
+
     def open_reply_composer(self, reply_to_id: str) -> None:
         if self.service is None:
             self.query_one("#status-line", Static).update(
@@ -333,6 +395,9 @@ class ThreadTuiApp(App[None]):
         if len(self.screen_stack) == 1:
             self.exit()
 
+    def action_interrupt(self) -> None:
+        self.exit()
+
     def action_show_help(self) -> None:
         self.push_screen(HelpScreen())
 
@@ -342,6 +407,12 @@ class ThreadTuiApp(App[None]):
                 self.action_show_profile()
             elif event.item.id == "nav-home" and self.service is not None:
                 self.query_one("#post-list", PostListView).focus()
+            elif event.item.id == "nav-search":
+                self.action_search()
+            elif event.item.id == "nav-discover":
+                self.action_discover()
+            elif event.item.id == "nav-insights":
+                self.action_insights()
             return
         if event.list_view.id == "post-list" and isinstance(event.item, PostListItem):
             if self.service is not None:
@@ -356,6 +427,10 @@ class ThreadTuiApp(App[None]):
                         ),
                         on_deleted=self._post_deleted,
                         can_delete=(
+                            event.item.post.media_type is not None
+                            and event.item.post.media_type != "REPOST_FACADE"
+                        ),
+                        can_manage_replies=(
                             event.item.post.media_type is not None
                             and event.item.post.media_type != "REPOST_FACADE"
                         ),

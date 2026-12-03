@@ -28,6 +28,34 @@ def test_app_composes_at_narrow_terminal_size() -> None:
     asyncio.run(run_test())
 
 
+def test_app_handles_terminal_resizing() -> None:
+    async def run_test() -> None:
+        async with ThreadTuiApp(Settings()).run_test(size=(80, 24)) as pilot:
+            await pilot.resize_terminal(24, 8)
+            await pilot.pause()
+            assert pilot.app.size.width == 24
+            assert pilot.app.size.height == 8
+            assert pilot.app.query_one("#navigation-items")
+
+            await pilot.resize_terminal(100, 30)
+            await pilot.pause()
+            assert pilot.app.size.width == 100
+            assert pilot.app.size.height == 30
+
+    asyncio.run(run_test())
+
+
+def test_ctrl_c_exits_cleanly() -> None:
+    async def run_test() -> None:
+        async with ThreadTuiApp(Settings()).run_test(size=(80, 24)) as pilot:
+            await pilot.press("?")
+            await pilot.press("ctrl+c")
+            await pilot.pause()
+            assert not pilot.app.is_running
+
+    asyncio.run(run_test())
+
+
 def test_unauthenticated_app_explains_login_requirement() -> None:
     async def run_test() -> None:
         async with ThreadTuiApp(Settings()).run_test(size=(80, 24)) as pilot:

@@ -14,17 +14,23 @@ import httpx
 from thread_tui.api.base import (
     CREATE_REPLY_CAPABILITY,
     DELETE_POST_CAPABILITY,
+    INSIGHTS_CAPABILITY,
+    MEDIA_PUBLISH_CAPABILITY,
     OWN_POSTS_CAPABILITY,
     POST_DETAIL_CAPABILITY,
     PROFILE_CAPABILITY,
+    PROFILE_DISCOVERY_CAPABILITY,
     REPLIES_CAPABILITY,
+    REPLY_MODERATION_CAPABILITY,
     REPOST_CAPABILITY,
+    SEARCH_CAPABILITY,
     TEXT_PUBLISH_CAPABILITY,
     CapabilitySpec,
 )
 from thread_tui.api.errors import (
     AmbiguousWriteOutcomeError,
     AuthenticationError,
+    MediaPublishCancelled,
     NetworkError,
     NotFoundError,
     PermissionDeniedError,
@@ -34,18 +40,32 @@ from thread_tui.api.errors import (
 )
 from thread_tui.api.models import (
     DeleteReceipt,
+    InsightValue,
+    MediaAsset,
+    ModerationReceipt,
     Page,
     PublishReceipt,
     RepostReceipt,
+    ThreadsInsight,
     ThreadsPost,
     ThreadsProfile,
+    ThreadsPublicProfile,
 )
-from thread_tui.api.validation import validate_media_id, validate_text_post
+from thread_tui.api.validation import (
+    validate_media_assets,
+    validate_media_id,
+    validate_page_limit,
+    validate_search,
+    validate_text_post,
+    validate_username,
+)
 
 DEFAULT_API_BASE_URL: Final = "https://graph.threads.com/v1.0"
 MAX_RESPONSE_BYTES: Final = 2 * 1024 * 1024
 DEFAULT_TIMEOUT: Final = httpx.Timeout(10.0, connect=5.0)
 TEXT_CONTAINER_PROCESSING_SECONDS: Final = 30
+MEDIA_CONTAINER_POLL_SECONDS: Final = 60
+MEDIA_CONTAINER_MAX_POLLS: Final = 5
 
 PROFILE_FIELDS: Final = (
     "id",
@@ -86,7 +106,39 @@ REPLY_FIELDS: Final = (
     "replied_to",
     "is_reply",
     "is_verified",
+    "hide_status",
 )
+SEARCH_FIELDS: Final = (
+    "id",
+    "text",
+    "media_type",
+    "permalink",
+    "timestamp",
+    "username",
+    "has_replies",
+    "is_quote_post",
+    "is_reply",
+)
+PENDING_REPLY_FIELDS: Final = (
+    "id",
+    "text",
+    "topic_tag",
+    "timestamp",
+    "media_product_type",
+    "media_type",
+    "media_url",
+    "shortcode",
+    "thumbnail_url",
+    "children",
+    "has_replies",
+    "root_post",
+    "replied_to",
+    "is_reply",
+    "hide_status",
+    "reply_approval_status",
+)
+MEDIA_INSIGHT_METRICS: Final = "likes,replies,reposts,quotes"
+ACCOUNT_INSIGHT_METRICS: Final = "views,likes,replies,reposts,quotes,followers_count"
 
 _AUTHENTICATION_CODES: Final = frozenset({102, 190, 463, 467})
 _PERMISSION_CODES: Final = frozenset({10, 200, 272, 278, 280, 283, 286, 289, 299})
@@ -95,7 +147,7 @@ _TRACE_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 class OfficialThreadsApi:
-    """Adapter for documented Threads read, text-publishing, and repost endpoints."""
+    """Adapter for documented Threads API operations."""
 
     def __init__(
         self,
@@ -138,6 +190,11 @@ class OfficialThreadsApi:
             CREATE_REPLY_CAPABILITY.name: CREATE_REPLY_CAPABILITY,
             REPOST_CAPABILITY.name: REPOST_CAPABILITY,
             DELETE_POST_CAPABILITY.name: DELETE_POST_CAPABILITY,
+            SEARCH_CAPABILITY.name: SEARCH_CAPABILITY,
+            PROFILE_DISCOVERY_CAPABILITY.name: PROFILE_DISCOVERY_CAPABILITY,
+            MEDIA_PUBLISH_CAPABILITY.name: MEDIA_PUBLISH_CAPABILITY,
+            INSIGHTS_CAPABILITY.name: INSIGHTS_CAPABILITY,
+            REPLY_MODERATION_CAPABILITY.name: REPLY_MODERATION_CAPABILITY,
         }
 
     async def aclose(self) -> None:
@@ -293,6 +350,261 @@ class OfficialThreadsApi:
                 "Refresh My Threads before considering another delete.",
             )
         return DeleteReceipt(deleted_id=deleted_id)
+
+    async def search_posts(
+        self,
+        query: str,
+        *,
+        search_type: str = "TOP",
+        search_mode: str = "KEYWORD",
+        media_type: str | None = None,
+        after: str | None = None,
+        limit: int = 20,
+    ) -> Page[ThreadsPost]:
+        validate_page_limit(limit)
+        value, selected_type, selected_mode, selected_media = validate_search(
+            query,
+            search_type,
+            search_mode,
+            media_type,
+        )
+        self._require_requested_scopes(SEARCH_CAPABILITY.required_scopes)
+        parameters = {
+            "q": value,
+            "search_type": selected_type,
+            "search_mode": selected_mode,
+            "fields": ",".join(SEARCH_FIELDS),
+            "limit": str(limit),
+        }
+        if selected_media is not None:
+            parameters["media_type"] = selected_media
+        if after is not None:
+            parameters["after"] = after
+        payload = await self._get_json(
+            "keyword_search",
+            parameters,
+            required_scopes=SEARCH_CAPABILITY.required_scopes,
+        )
+        return _parse_post_page(payload)
+
+    async def lookup_public_profile(self, username: str) -> ThreadsPublicProfile:
+        value = validate_username(username)
+        self._require_requested_scopes(PROFILE_DISCOVERY_CAPABILITY.required_scopes)
+        payload = await self._get_json(
+            "profile_lookup",
+            {"username": value},
+            required_scopes=PROFILE_DISCOVERY_CAPABILITY.required_scopes,
+        )
+        return _parse_public_profile(payload)
+
+    async def get_public_profile_posts(
+        self,
+        username: str,
+        *,
+        after: str | None = None,
+        limit: int = 20,
+    ) -> Page[ThreadsPost]:
+        value = validate_username(username)
+        validate_page_limit(limit)
+        self._require_requested_scopes(PROFILE_DISCOVERY_CAPABILITY.required_scopes)
+        parameters = {
+            "username": value,
+            "fields": ",".join(POST_FIELDS),
+            "limit": str(limit),
+        }
+        if after is not None:
+            parameters["after"] = after
+        payload = await self._get_json(
+            "profile_posts",
+            parameters,
+            required_scopes=PROFILE_DISCOVERY_CAPABILITY.required_scopes,
+        )
+        return _parse_post_page(payload)
+
+    async def publish_media_post(
+        self,
+        text: str,
+        assets: tuple[MediaAsset, ...],
+        *,
+        cancel_event: asyncio.Event | None = None,
+    ) -> PublishReceipt:
+        validated_assets = validate_media_assets(text, assets)
+        required_scopes = MEDIA_PUBLISH_CAPABILITY.required_scopes
+        self._require_requested_scopes(required_scopes)
+        caption = text if text.strip() else None
+        child_ids: list[str] = []
+
+        for asset in validated_assets:
+            fields = {
+                "media_type": asset.media_type,
+                "image_url" if asset.media_type == "IMAGE" else "video_url": asset.url,
+            }
+            if len(validated_assets) == 1 and text.strip():
+                fields["text"] = text
+            if len(validated_assets) > 1:
+                fields["is_carousel_item"] = "true"
+            child_id = await self._post_form(
+                "me/threads",
+                fields,
+                required_scopes=required_scopes,
+            )
+            child_ids.append(child_id)
+            await self._wait_for_media_container(child_id, cancel_event)
+
+        if len(child_ids) == 1:
+            creation_id = child_ids[0]
+        else:
+            fields = {
+                "media_type": "CAROUSEL",
+                "children": ",".join(child_ids),
+            }
+            if caption is not None:
+                fields["text"] = caption
+            creation_id = await self._post_form(
+                "me/threads",
+                fields,
+                required_scopes=required_scopes,
+            )
+            await self._wait_for_media_container(creation_id, cancel_event)
+
+        if cancel_event is not None and cancel_event.is_set():
+            raise MediaPublishCancelled(
+                "Media processing was cancelled before publishing. The media container "
+                "was not published."
+            )
+        return await self._publish_container(creation_id, required_scopes)
+
+    async def get_media_insights(self, post_id: str) -> tuple[ThreadsInsight, ...]:
+        validated_id = validate_media_id(post_id)
+        self._require_requested_scopes(INSIGHTS_CAPABILITY.required_scopes)
+        payload = await self._get_json(
+            f"{validated_id}/insights",
+            {"metric": MEDIA_INSIGHT_METRICS},
+            required_scopes=INSIGHTS_CAPABILITY.required_scopes,
+        )
+        return _parse_insights(payload)
+
+    async def get_account_insights(self) -> tuple[ThreadsInsight, ...]:
+        self._require_requested_scopes(INSIGHTS_CAPABILITY.required_scopes)
+        payload = await self._get_json(
+            "me/threads_insights",
+            {"metric": ACCOUNT_INSIGHT_METRICS},
+            required_scopes=INSIGHTS_CAPABILITY.required_scopes,
+        )
+        return _parse_insights(payload)
+
+    async def set_reply_hidden(self, reply_id: str, *, hidden: bool) -> ModerationReceipt:
+        validated_id = validate_media_id(reply_id)
+        required_scopes = REPLY_MODERATION_CAPABILITY.required_scopes
+        self._require_requested_scopes(required_scopes)
+        payload = await self._write_json(
+            "POST",
+            f"{validated_id}/manage_reply",
+            {"hide": str(hidden).lower()},
+            required_scopes=required_scopes,
+            ambiguous_action="changed the reply's visibility",
+            ambiguous_recovery="Refresh the conversation before trying again.",
+        )
+        return _parse_moderation_receipt(payload)
+
+    async def get_pending_replies(
+        self,
+        post_id: str,
+        *,
+        after: str | None = None,
+        limit: int = 20,
+    ) -> Page[ThreadsPost]:
+        validated_id = validate_media_id(post_id)
+        validate_page_limit(limit)
+        self._require_requested_scopes(REPLY_MODERATION_CAPABILITY.required_scopes)
+        parameters = {
+            "fields": ",".join(PENDING_REPLY_FIELDS),
+            "reverse": "true",
+            "limit": str(limit),
+        }
+        if after is not None:
+            parameters["after"] = after
+        payload = await self._get_json(
+            f"{validated_id}/pending_replies",
+            parameters,
+            required_scopes=REPLY_MODERATION_CAPABILITY.required_scopes,
+        )
+        return _parse_post_page(payload)
+
+    async def moderate_pending_reply(
+        self,
+        reply_id: str,
+        *,
+        approve: bool,
+    ) -> ModerationReceipt:
+        validated_id = validate_media_id(reply_id)
+        required_scopes = REPLY_MODERATION_CAPABILITY.required_scopes
+        self._require_requested_scopes(required_scopes)
+        payload = await self._write_json(
+            "POST",
+            f"{validated_id}/manage_pending_reply",
+            {"approve": str(approve).lower()},
+            required_scopes=required_scopes,
+            ambiguous_action="moderated the pending reply",
+            ambiguous_recovery="Refresh pending replies before trying again.",
+        )
+        return _parse_moderation_receipt(payload)
+
+    async def _wait_for_media_container(
+        self,
+        container_id: str,
+        cancel_event: asyncio.Event | None,
+    ) -> None:
+        for poll in range(MEDIA_CONTAINER_MAX_POLLS):
+            if cancel_event is not None and cancel_event.is_set():
+                raise MediaPublishCancelled(
+                    "Media processing was cancelled before publishing. The media container "
+                    "was not published."
+                )
+            payload = await self._get_json(
+                container_id,
+                {"fields": "status,error_message"},
+                required_scopes=MEDIA_PUBLISH_CAPABILITY.required_scopes,
+            )
+            if not isinstance(payload, dict) or not isinstance(payload.get("status"), str):
+                raise ValidationError("Threads returned an invalid media container status.")
+            status = payload["status"]
+            if status == "FINISHED":
+                return
+            if status in {"ERROR", "EXPIRED"}:
+                raise ValidationError(
+                    "Threads could not process the media container. Check the URL and "
+                    "Meta's current media specifications before retrying."
+                )
+            if status == "PUBLISHED":
+                raise AmbiguousWriteOutcomeError(
+                    "Threads reports this media container as already published. Check your "
+                    "profile before retrying."
+                )
+            if status != "IN_PROGRESS":
+                raise ValidationError("Threads returned an unknown media container status.")
+            if poll < MEDIA_CONTAINER_MAX_POLLS - 1:
+                await self._wait_or_cancel(cancel_event)
+        raise ValidationError(
+            "Media processing did not finish within five minutes. The post was not published; "
+            "check Threads before creating another container."
+        )
+
+    async def _wait_or_cancel(self, cancel_event: asyncio.Event | None) -> None:
+        if cancel_event is None:
+            await self._sleep(MEDIA_CONTAINER_POLL_SECONDS)
+            return
+        try:
+            await asyncio.wait_for(
+                cancel_event.wait(),
+                timeout=MEDIA_CONTAINER_POLL_SECONDS,
+            )
+        except TimeoutError:
+            return
+        raise MediaPublishCancelled(
+            "Media processing was cancelled before publishing. The media container "
+            "was not published."
+        )
 
     async def _create_text_container(self, text: str, scopes: tuple[str, ...]) -> str:
         return await self._post_form(
@@ -532,6 +844,66 @@ def _parse_profile(payload: object) -> ThreadsProfile:
     )
 
 
+def _parse_public_profile(payload: object) -> ThreadsPublicProfile:
+    if not isinstance(payload, dict):
+        raise ValidationError("Threads returned an invalid public profile response.")
+    username = _optional_string(payload, "username")
+    if not username:
+        raise ValidationError("Threads returned an invalid public profile response.")
+    return ThreadsPublicProfile(
+        username=username,
+        name=_optional_string(payload, "name"),
+        biography=_optional_string(payload, "biography"),
+        profile_picture_url=_optional_string(payload, "profile_picture_url"),
+        follower_count=_optional_count(payload, "follower_count"),
+        likes_count=_optional_count(payload, "likes_count"),
+        replies_count=_optional_count(payload, "replies_count"),
+        quotes_count=_optional_count(payload, "quotes_count"),
+        reposts_count=_optional_count(payload, "reposts_count"),
+        views_count=_optional_count(payload, "views_count"),
+        is_verified=_optional_bool(payload, "is_verified"),
+    )
+
+
+def _parse_insights(payload: object) -> tuple[ThreadsInsight, ...]:
+    if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+        raise ValidationError("Threads returned an invalid insights response.")
+    insights: list[ThreadsInsight] = []
+    for item in payload["data"]:
+        if not isinstance(item, dict):
+            raise ValidationError("Threads returned an invalid insight metric.")
+        name = _optional_string(item, "name")
+        if not name:
+            raise ValidationError("Threads returned an invalid insight metric.")
+        values: list[InsightValue] = []
+        raw_values = item.get("values")
+        if isinstance(raw_values, list):
+            for raw_value in raw_values:
+                if not isinstance(raw_value, dict):
+                    continue
+                value = _optional_scalar(raw_value.get("value"))
+                if value is not None:
+                    values.append(
+                        InsightValue(
+                            value=value,
+                            end_time=_optional_timestamp(raw_value, "end_time"),
+                        )
+                    )
+        total_value = item.get("total_value")
+        if isinstance(total_value, dict):
+            value = _optional_scalar(total_value.get("value"))
+            if value is not None:
+                values.append(InsightValue(value=value))
+        insights.append(
+            ThreadsInsight(
+                name=name,
+                period=_optional_string(item, "period"),
+                values=tuple(values),
+            )
+        )
+    return tuple(insights)
+
+
 def _parse_post_page(payload: object) -> Page[ThreadsPost]:
     if not isinstance(payload, dict):
         raise ValidationError("Threads returned an invalid post response.")
@@ -569,6 +941,8 @@ def _parse_post(payload: object) -> ThreadsPost:
         replied_to_id=_optional_id(payload, "replied_to"),
         root_post_id=_optional_id(payload, "root_post"),
         is_verified=_optional_bool(payload, "is_verified"),
+        hide_status=_optional_string(payload, "hide_status"),
+        reply_approval_status=_optional_string(payload, "reply_approval_status"),
     )
 
 
@@ -636,6 +1010,23 @@ def _optional_bool(payload: Mapping[str, object], key: str) -> bool | None:
     return value if isinstance(value, bool) else None
 
 
+def _optional_count(payload: Mapping[str, object], key: str) -> int | None:
+    value = payload.get(key)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
+def _optional_scalar(value: object) -> int | float | str | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return value
+    if isinstance(value, str) and value:
+        return value
+    return None
+
+
 def _optional_timestamp(payload: Mapping[str, object], key: str) -> datetime | None:
     value = payload.get(key)
     if not isinstance(value, str) or not value.strip():
@@ -647,6 +1038,22 @@ def _optional_timestamp(payload: Mapping[str, object], key: str) -> datetime | N
     if parsed.tzinfo is None:
         return parsed.replace(tzinfo=UTC)
     return parsed.astimezone(UTC)
+
+
+def _parse_moderation_receipt(payload: object) -> ModerationReceipt:
+    if not isinstance(payload, dict):
+        raise AmbiguousWriteOutcomeError(
+            "Threads may have changed the reply, but did not return a confirmation. "
+            "Refresh the conversation before trying again."
+        )
+    if payload.get("success") is False:
+        raise ValidationError("Threads did not confirm the requested moderation action.")
+    if payload.get("success") is not True:
+        raise AmbiguousWriteOutcomeError(
+            "Threads may have changed the reply, but did not return a confirmation. "
+            "Refresh the conversation before trying again."
+        )
+    return ModerationReceipt(success=True)
 
 
 def _error_envelope(body: bytes) -> tuple[int | None, str | None]:

@@ -21,6 +21,13 @@ from thread_tui.tui.screens.delete_confirmation import (
     DeleteConfirmationScreen,
     DeleteOutcome,
 )
+from thread_tui.tui.screens.insights import InsightsScreen
+from thread_tui.tui.screens.reply_management import (
+    ModerationAction,
+    ModerationOutcome,
+    PendingRepliesScreen,
+    ReplyActionConfirmationScreen,
+)
 from thread_tui.tui.widgets import PostListView, ReplyListItem
 
 
@@ -34,6 +41,9 @@ class PostDetailScreen(Screen[None]):
         Binding("?", "app.show_help", "Help"),
         Binding("a", "reply", "Reply", show=False),
         Binding("d", "delete", "Delete", show=False),
+        Binding("m", "toggle_reply_visibility", "Hide/unhide reply", show=False),
+        Binding("shift+m", "pending_replies", "Pending replies", show=False),
+        Binding("i", "insights", "Insights", show=False),
     ]
 
     CSS = """
@@ -92,6 +102,7 @@ class PostDetailScreen(Screen[None]):
         can_reply: bool = False,
         on_deleted: Callable[[], None] | None = None,
         can_delete: bool = False,
+        can_manage_replies: bool = False,
     ) -> None:
         super().__init__()
         self._service = service
@@ -100,6 +111,7 @@ class PostDetailScreen(Screen[None]):
         self._can_reply = can_reply
         self._on_deleted = on_deleted
         self._can_delete = can_delete
+        self._can_manage_replies = can_manage_replies
         self._next_cursor: str | None = None
         self._reply_ids: set[str] = set()
         self._loading = False
@@ -111,12 +123,18 @@ class PostDetailScreen(Screen[None]):
             yield Static("Loading post…", id="detail-status")
             with VerticalScroll(id="detail-scroll"):
                 yield Static(format_post_body(self._post), id="detail-body")
-            if self._can_reply or self._can_delete:
+            if self._can_reply or self._can_delete or self._can_manage_replies:
                 with Horizontal(id="post-actions"):
                     if self._can_reply:
                         yield Button("Reply to this post", id="reply-button", variant="primary")
                     if self._can_delete:
                         yield Button("Delete this post", id="delete-button", variant="error")
+                    if self._can_manage_replies:
+                        yield Button(
+                            "Pending replies",
+                            id="pending-replies-button",
+                            variant="primary",
+                        )
             yield Static("Replies", id="replies-heading", classes="section-heading")
             yield Static("Loading replies…", id="replies-status")
             yield PostListView(id="reply-list")
@@ -143,11 +161,58 @@ class PostDetailScreen(Screen[None]):
             callback=self._delete_closed,
         )
 
+    def action_toggle_reply_visibility(self) -> None:
+        if not self._can_manage_replies:
+            return
+        reply = self._selected_reply()
+        if reply is None:
+            self.query_one("#replies-status", Static).update("Select a top-level reply first.")
+            return
+        if reply.hide_status in {"NOT_HUSHED", "UNHUSHED"}:
+            action: ModerationAction = "hide"
+        elif reply.hide_status == "HIDDEN":
+            action = "unhide"
+        else:
+            self.query_one("#replies-status", Static).update(
+                "Threads did not return a hide state this client can change."
+            )
+            return
+        self.app.push_screen(
+            ReplyActionConfirmationScreen(self._service, reply, action),
+            callback=self._reply_moderation_closed,
+        )
+
+    def action_pending_replies(self) -> None:
+        if self._can_manage_replies:
+            self.app.push_screen(PendingRepliesScreen(self._service, self._post.post_id))
+
+    def action_insights(self) -> None:
+        self.app.push_screen(InsightsScreen(self._service, self._post.post_id))
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "reply-button":
             self.action_reply()
         elif event.button.id == "delete-button":
             self.action_delete()
+        elif event.button.id == "pending-replies-button":
+            self.action_pending_replies()
+
+    def _selected_reply(self) -> ThreadsPost | None:
+        reply_list = self.query_one("#reply-list", PostListView)
+        if reply_list.index is None or reply_list.index >= len(reply_list.children):
+            return None
+        item = reply_list.children[reply_list.index]
+        if isinstance(item, ReplyListItem):
+            return item.reply
+        return None
+
+    def _reply_moderation_closed(self, outcome: ModerationOutcome | None) -> None:
+        if outcome is ModerationOutcome.CONFIRMED:
+            self.action_refresh()
+        elif outcome is ModerationOutcome.UNKNOWN:
+            self.query_one("#replies-status", Static).update(
+                "Reply moderation outcome unknown. Refresh the conversation before trying again."
+            )
 
     def _delete_closed(self, outcome: DeleteOutcome | None) -> None:
         if outcome is DeleteOutcome.DELETED:
@@ -213,6 +278,8 @@ class PostDetailScreen(Screen[None]):
                 self.query_one("#reply-button", Button).display = False
             if self._can_delete:
                 self.query_one("#delete-button", Button).display = False
+            if self._can_manage_replies:
+                self.query_one("#pending-replies-button", Button).display = False
             self._loading = False
             return
         except ThreadsApiError as exc:
@@ -235,6 +302,8 @@ class PostDetailScreen(Screen[None]):
             delete_button = self.query_one("#delete-button", Button)
             delete_button.display = True
             delete_button.disabled = False
+        if self._can_manage_replies:
+            self.query_one("#pending-replies-button", Button).display = True
         status.update(f"Post • {post_note}")
 
         try:

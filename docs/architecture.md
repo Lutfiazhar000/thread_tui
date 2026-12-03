@@ -36,6 +36,8 @@ Supporting modules:
    hidden by stale data.
 5. Screens render loading, live, cached, stale, empty, permission, and error states
    separately.
+6. Search and profile discovery use separate cache keys and API cursors; insight values
+   are rendered only when returned by Meta.
 
 ## Pagination
 
@@ -46,8 +48,14 @@ cursor and append results on explicit `n` presses.
 ## Write flow
 
 - The composer validates text, then shows a preview and requires a separate publish confirmation.
-- Text posts and replies use the documented create-container and publish endpoints.
+- Text and media posts use the documented create-container and publish endpoints. Media
+  URLs must be public HTTPS URLs because Meta fetches them; this client never uploads local
+  files.
+- Media containers are checked at the documented interval, with a bounded wait and a
+  cancellation point before final publish.
 - Reply actions are offered only for the authenticated user's own top-level posts.
+- Moderation actions require confirmation and use only documented top-level/pending-reply
+  endpoints.
 - A confirmed write invalidates the read cache. A write with an unknown outcome also invalidates it,
   but is never retried automatically.
 - If the publish response is lost or cannot confirm a media ID, the UI reports an ambiguous
@@ -61,9 +69,12 @@ cursor and append results on explicit `n` presses.
 - Access tokens are sent in the request body for publishing and are never included in exception
   text or TUI output.
 - Remote text is sanitized and rendered as Rich `Text`, not markup.
+- The `diagnostics` CLI command is explicit, collects only environment metadata and an optional
+  user-provided error description, redacts recognized credentials, URLs, and content fields,
+  and never overwrites an existing output file.
 
 ## Extension rule
 
-Additional write operations, search, media, insights, and moderation must be added as separate
-capabilities with a verified endpoint, scopes, fixtures, adapter tests, service tests, and TUI
-tests. Do not add private or undocumented endpoints.
+Additional API operations must be separate capabilities with a verified endpoint, scopes,
+fixtures, adapter tests, service tests, and TUI tests. Do not add private or undocumented
+endpoints.

@@ -22,6 +22,7 @@ from thread_tui.auth.oauth import (
     ThreadsOAuthClient,
 )
 from thread_tui.config.settings import Settings, SettingsError, load_settings
+from thread_tui.diagnostics import diagnostic_report_json
 from thread_tui.services.timeline import ThreadsService, TimelineService
 from thread_tui.utils.logging import setup_logging
 
@@ -44,6 +45,19 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", metavar="COMMAND")
     subparsers.add_parser("run", help="Start the terminal interface (default).")
     subparsers.add_parser("login", help="Authorize a Threads account with OAuth.")
+    diagnostics = subparsers.add_parser(
+        "diagnostics",
+        help="Print or export redacted environment diagnostics.",
+    )
+    diagnostics.add_argument(
+        "--output",
+        type=Path,
+        help="Create a new diagnostics file at this path (never overwrites).",
+    )
+    diagnostics.add_argument(
+        "--error",
+        help="Optional error description; known secrets, URLs, and content fields are redacted.",
+    )
     return parser
 
 
@@ -51,7 +65,30 @@ def main() -> int:
     args = build_parser().parse_args()
     if args.command == "login":
         return login()
+    if args.command == "diagnostics":
+        return export_diagnostics(args.output, args.error)
     return run(args.config)
+
+
+def export_diagnostics(output_path: Path | None, error: str | None) -> int:
+    report = diagnostic_report_json(error)
+    if output_path is None:
+        print(report, end="")
+        return 0
+    try:
+        with output_path.expanduser().open("x", encoding="utf-8") as output_file:
+            output_file.write(report)
+    except FileExistsError:
+        print(
+            "thread-tui: diagnostics output already exists; choose another path.",
+            file=sys.stderr,
+        )
+        return 2
+    except OSError as exc:
+        print(f"thread-tui: could not write diagnostics: {exc}", file=sys.stderr)
+        return 2
+    print(f"Redacted diagnostics written to {output_path}.")
+    return 0
 
 
 def run(config_path: Path | None) -> int:

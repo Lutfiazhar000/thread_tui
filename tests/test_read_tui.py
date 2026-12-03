@@ -7,20 +7,33 @@ from typing import Any
 from thread_tui.api.errors import AmbiguousWriteOutcomeError, NetworkError, PermissionDeniedError
 from thread_tui.api.models import (
     DeleteReceipt,
+    InsightValue,
+    MediaAsset,
+    ModerationReceipt,
     Page,
     PublishReceipt,
     RepostReceipt,
+    ThreadsInsight,
     ThreadsPost,
     ThreadsProfile,
+    ThreadsPublicProfile,
 )
 from thread_tui.app import ThreadTuiApp
 from thread_tui.config.settings import Settings
 from thread_tui.services.timeline import ReadResult
 from thread_tui.tui.screens.composer import ComposerScreen
 from thread_tui.tui.screens.delete_confirmation import DeleteConfirmationScreen
+from thread_tui.tui.screens.discovery import PublicProfileScreen
+from thread_tui.tui.screens.insights import InsightsScreen
+from thread_tui.tui.screens.media_composer import MediaComposerScreen
 from thread_tui.tui.screens.post_detail import PostDetailScreen
 from thread_tui.tui.screens.profile import ProfileScreen
+from thread_tui.tui.screens.reply_management import (
+    PendingRepliesScreen,
+    ReplyActionConfirmationScreen,
+)
 from thread_tui.tui.screens.repost import RepostScreen
+from thread_tui.tui.screens.search import SearchScreen
 from thread_tui.tui.widgets import PostListView
 
 
@@ -31,9 +44,30 @@ def make_post(post_id: str, text: str) -> ThreadsPost:
 POST_ONE = make_post("111", "First post")
 POST_TWO = make_post("222", "Second post")
 POST_THREE = make_post("333", "Third post")
-REPLY_ONE = make_post("444", "First reply")
+REPLY_ONE = ThreadsPost(
+    post_id="444",
+    text="First reply",
+    username="user",
+    timestamp=None,
+    is_reply=True,
+    hide_status="NOT_HUSHED",
+)
 REPLY_TWO = make_post("555", "Second reply")
+PENDING_REPLY = ThreadsPost(
+    post_id="666",
+    text="Pending reply",
+    username="reader",
+    timestamp=None,
+    is_reply=True,
+    reply_approval_status="pending",
+)
 PROFILE = ThreadsProfile(user_id="1", username="user", name="Test User", biography="Bio")
+PUBLIC_PROFILE = ThreadsPublicProfile(
+    username="public",
+    name="Public User",
+    biography="Public bio",
+    follower_count=200,
+)
 
 
 class FakeService:
@@ -50,6 +84,11 @@ class FakeService:
         self.repost_calls: list[str] = []
         self.delete_error: Exception | None = None
         self.delete_calls: list[str] = []
+        self.search_calls: list[tuple[str, str, str, str | None, str | None]] = []
+        self.discovery_calls: list[str] = []
+        self.media_calls: list[tuple[str, tuple[MediaAsset, ...]]] = []
+        self.insight_calls: list[str | None] = []
+        self.moderation_calls: list[tuple[str, str, bool]] = []
         self.closed = False
 
     async def get_profile(self, *, refresh: bool = False) -> ReadResult[ThreadsProfile]:
@@ -121,6 +160,92 @@ class FakeService:
                 self.posts_page.next_cursor,
             )
         return DeleteReceipt(deleted_id=post_id)
+
+    async def search_posts(
+        self,
+        query: str,
+        *,
+        search_type: str = "TOP",
+        search_mode: str = "KEYWORD",
+        media_type: str | None = None,
+        cursor: str | None = None,
+        refresh: bool = False,
+    ) -> ReadResult[Page[ThreadsPost]]:
+        self.search_calls.append((query, search_type, search_mode, media_type, cursor))
+        return ReadResult(Page((POST_ONE,), "SEARCH-NEXT"), "live")
+
+    async def lookup_public_profile(
+        self,
+        username: str,
+        *,
+        refresh: bool = False,
+    ) -> ReadResult[ThreadsPublicProfile]:
+        self.discovery_calls.append(f"lookup:{username}")
+        return ReadResult(PUBLIC_PROFILE, "live")
+
+    async def get_public_profile_posts(
+        self,
+        username: str,
+        *,
+        cursor: str | None = None,
+        refresh: bool = False,
+    ) -> ReadResult[Page[ThreadsPost]]:
+        self.discovery_calls.append(f"posts:{username}:{cursor or ''}")
+        return ReadResult(Page((POST_TWO,), None), "live")
+
+    async def publish_media_post(
+        self,
+        text: str,
+        assets: tuple[MediaAsset, ...],
+        *,
+        cancel_event: asyncio.Event | None = None,
+    ) -> PublishReceipt:
+        self.media_calls.append((text, assets))
+        return PublishReceipt(media_id="910")
+
+    async def get_media_insights(
+        self,
+        post_id: str,
+        *,
+        refresh: bool = False,
+    ) -> ReadResult[tuple[ThreadsInsight, ...]]:
+        self.insight_calls.append(post_id)
+        return ReadResult((ThreadsInsight("likes", "lifetime", (InsightValue(4),)),), "live")
+
+    async def get_account_insights(
+        self,
+        *,
+        refresh: bool = False,
+    ) -> ReadResult[tuple[ThreadsInsight, ...]]:
+        self.insight_calls.append(None)
+        return ReadResult((ThreadsInsight("views", "day", (InsightValue(8),)),), "live")
+
+    async def set_reply_hidden(
+        self,
+        reply_id: str,
+        *,
+        hidden: bool,
+    ) -> ModerationReceipt:
+        self.moderation_calls.append(("hide", reply_id, hidden))
+        return ModerationReceipt(success=True)
+
+    async def get_pending_replies(
+        self,
+        post_id: str,
+        *,
+        cursor: str | None = None,
+        refresh: bool = False,
+    ) -> ReadResult[Page[ThreadsPost]]:
+        return ReadResult(Page((PENDING_REPLY,), None), "live")
+
+    async def moderate_pending_reply(
+        self,
+        reply_id: str,
+        *,
+        approve: bool,
+    ) -> ModerationReceipt:
+        self.moderation_calls.append(("pending", reply_id, approve))
+        return ModerationReceipt(success=True)
 
     def clear_cache(self) -> None:
         return None
@@ -673,3 +798,169 @@ def test_authenticated_layout_and_detail_handle_a_narrow_terminal() -> None:
         assert len(pilot.app.screen.query_one("#reply-list", PostListView).children) == 2
 
     run_app(service, scenario, size=(30, 10))
+
+
+def test_search_screen_uses_selected_search_options_and_displays_results() -> None:
+    service = FakeService()
+
+    async def scenario(pilot: Any) -> None:
+        await pilot.press("s")
+        screen = pilot.app.screen
+        assert isinstance(screen, SearchScreen)
+        screen.query_one("#search-query").value = "threads api"
+        screen.action_search()
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert service.search_calls == [("threads api", "TOP", "KEYWORD", None, None)]
+        assert len(screen.query_one("#search-results", PostListView).children) == 1
+        assert "1 result" in str(screen.query_one("#search-status").render())
+
+    run_app(service, scenario)
+
+
+def test_public_profile_discovery_shows_exact_profile_and_posts() -> None:
+    service = FakeService()
+
+    async def scenario(pilot: Any) -> None:
+        await pilot.press("u")
+        screen = pilot.app.screen
+        assert isinstance(screen, PublicProfileScreen)
+        screen.query_one("#profile-username").value = "public"
+        screen.action_lookup()
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert service.discovery_calls == ["lookup:public", "posts:public:"]
+        profile_text = str(screen.query_one("#public-profile").render())
+        assert "@public" in profile_text
+        assert "200" in profile_text
+        assert len(screen.query_one("#profile-posts", PostListView).children) == 1
+
+    run_app(service, scenario)
+
+
+def test_media_composer_previews_then_publishes_remote_media() -> None:
+    service = FakeService()
+
+    async def scenario(pilot: Any) -> None:
+        await pilot.press("m")
+        screen = pilot.app.screen
+        assert isinstance(screen, MediaComposerScreen)
+        screen.query_one("#media-caption").text = "Photo post"
+        screen.query_one("#media-urls").text = "IMAGE https://cdn.example.test/photo.jpg"
+        screen.query_one("#media-preview-button").press()
+        await pilot.pause()
+
+        assert service.media_calls == []
+        assert "Photo post" in str(screen.query_one("#media-preview").render())
+        screen.query_one("#media-publish-button").press()
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert len(service.media_calls) == 1
+        caption, assets = service.media_calls[0]
+        assert caption == "Photo post"
+        assert assets == (MediaAsset("IMAGE", "https://cdn.example.test/photo.jpg"),)
+        assert "published successfully" in str(screen.query_one("#media-composer-status").render())
+
+    run_app(service, scenario)
+
+
+def test_account_and_post_insights_render_only_returned_values() -> None:
+    service = FakeService()
+
+    async def scenario(pilot: Any) -> None:
+        await pilot.press("i")
+        await pilot.app.workers.wait_for_complete()
+        account_screen = pilot.app.screen
+        assert isinstance(account_screen, InsightsScreen)
+        assert "views (day): 8" in str(account_screen.query_one("#insights-body").render())
+        await pilot.press("escape")
+        await pilot.pause()
+
+        await pilot.press("enter")
+        await pilot.app.workers.wait_for_complete()
+        detail = pilot.app.screen
+        assert isinstance(detail, PostDetailScreen)
+        detail.action_insights()
+        await pilot.pause()
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause()
+        post_screen = pilot.app.screen
+        assert isinstance(post_screen, InsightsScreen)
+        assert "likes (lifetime): 4" in str(post_screen.query_one("#insights-body").render())
+        assert service.insight_calls == [None, "111"]
+
+    run_app(service, scenario)
+
+
+def test_pending_reply_approval_requires_confirmation() -> None:
+    service = FakeService()
+    own_root = ThreadsPost(
+        post_id="777",
+        text="Own post",
+        username="user",
+        timestamp=None,
+        media_type="TEXT_POST",
+    )
+    service.posts_page = Page((own_root,), None)
+
+    async def scenario(pilot: Any) -> None:
+        await pilot.press("enter")
+        await pilot.app.workers.wait_for_complete()
+        detail = pilot.app.screen
+        assert isinstance(detail, PostDetailScreen)
+        detail.action_pending_replies()
+        await pilot.pause()
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause()
+        pending = pilot.app.screen
+        assert isinstance(pending, PendingRepliesScreen)
+        assert len(pending.query_one("#pending-replies", PostListView).children) == 1
+
+        pending.action_approve()
+        await pilot.pause()
+        confirmation = pilot.app.screen
+        assert isinstance(confirmation, ReplyActionConfirmationScreen)
+        assert service.moderation_calls == []
+        confirmation.query_one("#moderation-confirm").press()
+        await pilot.pause()
+        await pilot.app.workers.wait_for_complete()
+
+        assert service.moderation_calls == [("pending", "666", True)]
+        assert "confirmed by Threads" in str(confirmation.query_one("#moderation-status").render())
+
+    run_app(service, scenario)
+
+
+def test_reply_hide_action_requires_confirmation_and_refreshes() -> None:
+    service = FakeService()
+    own_root = ThreadsPost(
+        post_id="777",
+        text="Own post",
+        username="user",
+        timestamp=None,
+        media_type="TEXT_POST",
+    )
+    service.posts_page = Page((own_root,), None)
+
+    async def scenario(pilot: Any) -> None:
+        await pilot.press("enter")
+        await pilot.app.workers.wait_for_complete()
+        detail = pilot.app.screen
+        assert isinstance(detail, PostDetailScreen)
+        detail.query_one("#reply-list", PostListView).index = 0
+        await pilot.press("m")
+        await pilot.pause()
+        confirmation = pilot.app.screen
+        assert isinstance(confirmation, ReplyActionConfirmationScreen)
+        assert service.moderation_calls == []
+        confirmation.query_one("#moderation-confirm").press()
+        await pilot.pause()
+        await pilot.app.workers.wait_for_complete()
+
+        assert service.moderation_calls == [("hide", "444", True)]
+        assert "confirmed by Threads" in str(confirmation.query_one("#moderation-status").render())
+
+    run_app(service, scenario)

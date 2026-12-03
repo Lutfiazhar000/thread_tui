@@ -47,3 +47,7 @@ class CapabilityNotSupported(ThreadsApiError):
     def __init__(self, capability: str) -> None:
         super().__init__(f"The Threads API capability '{capability}' is unavailable.")
         self.capability = capability
+
+
+class MediaPublishCancelled(ThreadsApiError):
+    """Media processing was cancelled before the final publish request."""
